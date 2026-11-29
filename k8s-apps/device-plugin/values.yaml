@@ -29,11 +29,11 @@ app-template:
               memory: 64Mi
           probes:
             liveness: &liveness
+              enabled: true
+              command:
+                - /usr/local/bin/device-plugin
+                - probe
               spec:
-                exec:
-                  command:
-                    - /usr/local/bin/device-plugin
-                    - probe
                 periodSeconds: 10
                 timeoutSeconds: 3
                 failureThreshold: 3
