@@ -7,11 +7,11 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-func runPlugins(ctx context.Context, devices []Device) error {
+func runPlugins(ctx context.Context, devices []Device, hostPrefix string) error {
 	g, ctx := errgroup.WithContext(ctx)
 	for _, d := range devices {
 		g.Go(func() error {
-			if err := serveDevice(ctx, d); err != nil {
+			if err := serveDevice(ctx, d, hostPrefix); err != nil {
 				return fmt.Errorf("serving %s: %w", d.Resource, err)
 			}
 

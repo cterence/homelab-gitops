@@ -47,7 +47,14 @@ func advertisedDevices(count int, health string) []*v1beta1.Device {
 
 type rawPlugin struct {
 	v1beta1.UnimplementedDevicePluginServer
-	device Device
+	device     Device
+	hostPrefix string
+}
+
+// health stats the device node where the pod sees the host filesystem, not
+// where consumers see it: Allocate injects the unprefixed host path.
+func (p *rawPlugin) health() string {
+	return healthOf(filepath.Join(p.hostPrefix, p.device.Path))
 }
 
 func (p *rawPlugin) GetDevicePluginOptions(context.Context, *v1beta1.Empty) (*v1beta1.DevicePluginOptions, error) {
@@ -58,7 +65,7 @@ func (p *rawPlugin) ListAndWatch(_ *v1beta1.Empty, stream v1beta1.DevicePlugin_L
 	health := ""
 
 	for {
-		h := healthOf(p.device.Path)
+		h := p.health()
 		if h != health {
 			health = h
 
@@ -108,9 +115,9 @@ func (p *rawPlugin) PreStartContainer(context.Context, *v1beta1.PreStartContaine
 }
 
 // serveDevice keeps one device registered until ctx is cancelled.
-func serveDevice(ctx context.Context, device Device) error {
+func serveDevice(ctx context.Context, device Device, hostPrefix string) error {
 	for {
-		removed, err := serveOnce(ctx, device)
+		removed, err := serveOnce(ctx, device, hostPrefix)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -129,7 +136,7 @@ func serveDevice(ctx context.Context, device Device) error {
 
 // serveOnce registers and serves the plugin. It reports removed=true when
 // kubelet deleted the socket, which needs a fresh registration.
-func serveOnce(ctx context.Context, device Device) (bool, error) {
+func serveOnce(ctx context.Context, device Device, hostPrefix string) (bool, error) {
 	sockPath := socketPath(device.Resource)
 	if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("removing stale socket %s: %w", sockPath, err)
@@ -143,7 +150,7 @@ func serveOnce(ctx context.Context, device Device) (bool, error) {
 
 	server := grpc.NewServer()
 
-	v1beta1.RegisterDevicePluginServer(server, &rawPlugin{device: device})
+	v1beta1.RegisterDevicePluginServer(server, &rawPlugin{device: device, hostPrefix: hostPrefix})
 	defer server.Stop()
 
 	// Serve first: kubelet dials the plugin socket as part of handling the

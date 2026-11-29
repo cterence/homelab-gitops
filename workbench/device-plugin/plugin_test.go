@@ -100,7 +100,7 @@ func TestServeDeviceReRegistersAfterSocketRemoval(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 
-	go func() { done <- serveDevice(ctx, device) }()
+	go func() { done <- serveDevice(ctx, device, "") }()
 
 	waitForRegister(t, fake.registered)
 
@@ -133,6 +133,39 @@ func TestServeDeviceReRegistersAfterSocketRemoval(t *testing.T) {
 	}
 }
 
+func TestPluginHealthUsesHostPrefix(t *testing.T) {
+	dir := shortTempDir(t)
+	devDir := filepath.Join(dir, "dev")
+
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatalf("creating %s: %v", devDir, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(devDir, "ttyACM0"), nil, 0o600); err != nil {
+		t.Fatalf("creating device: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		hostPrefix string
+		wantHealth string
+	}{
+		{name: "device under host prefix", hostPrefix: dir, wantHealth: "Healthy"},
+		{name: "no host prefix", hostPrefix: "", wantHealth: "Unhealthy"},
+		{name: "device outside host prefix", hostPrefix: filepath.Join(dir, "elsewhere"), wantHealth: "Unhealthy"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &rawPlugin{device: Device{Resource: "homelab.io/conbee", Path: "/dev/ttyACM0"}, hostPrefix: tt.hostPrefix}
+
+			if got := p.health(); got != tt.wantHealth {
+				t.Fatalf("health() = %q, want %q", got, tt.wantHealth)
+			}
+		})
+	}
+}
+
 func TestProbeDevices(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -161,7 +194,7 @@ func TestProbeDevices(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				done := make(chan error, 1)
 
-				go func() { done <- serveDevice(ctx, device) }()
+				go func() { done <- serveDevice(ctx, device, "") }()
 
 				waitForRegister(t, fake.registered)
 

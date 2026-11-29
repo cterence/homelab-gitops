@@ -22,6 +22,11 @@ func main() {
 		Usage: "expose host device nodes as extended resources",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Value: defaultConfigPath, Usage: "path to the config file"},
+			&cli.StringFlag{
+				Name:  "host-prefix",
+				Value: "",
+				Usage: "path prefix under which the host device nodes are mounted, used for health checks",
+			},
 			&cli.BoolFlag{Name: "debug", Value: false, Usage: "debug logging"},
 		},
 		Commands: []*cli.Command{
@@ -37,7 +42,7 @@ func main() {
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			return serve(ctx, c.String("config"), c.Bool("debug"))
+			return serve(ctx, c.String("config"), c.String("host-prefix"), c.Bool("debug"))
 		},
 	}
 
@@ -47,7 +52,7 @@ func main() {
 	}
 }
 
-func serve(ctx context.Context, configPath string, debug bool) error {
+func serve(ctx context.Context, configPath, hostPrefix string, debug bool) error {
 	level := slog.LevelInfo
 	if debug {
 		level = slog.LevelDebug
@@ -60,5 +65,5 @@ func serve(ctx context.Context, configPath string, debug bool) error {
 		return err
 	}
 
-	return runPlugins(ctx, devices)
+	return runPlugins(ctx, devices, hostPrefix)
 }
