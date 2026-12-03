@@ -2,7 +2,7 @@ module github.com/cterence/homelab-gitops/workbench/telegram-hub/e2e
 
 go 1.27.1
 
-require github.com/modelcontextprotocol/go-sdk v1.8.0
+require github.com/modelcontextprotocol/go-sdk v1.9.0
 
 require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
