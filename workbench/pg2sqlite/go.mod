@@ -4,7 +4,7 @@ go 1.27.1
 
 require (
 	github.com/urfave/cli/v3 v3.14.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
