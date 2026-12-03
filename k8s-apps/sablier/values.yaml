@@ -33,7 +33,7 @@ sablier:
 
     # -- Sablier image tag
     # (deafult) appVersion
-    tag: "1.22.0@sha256:4d04b89d4f262ee9319c4471cbb43dd41c12f528d6a86ac65f7121cbf1db3f29"
+    tag: "1.22.1@sha256:6f2f55318ba7eeb2ad0dbfc555347d15ae3864cb152d684c0b261f6a769ee993"
 
   # -- Sablier imagePullPolicy
   imagePullPolicy: IfNotPresent
