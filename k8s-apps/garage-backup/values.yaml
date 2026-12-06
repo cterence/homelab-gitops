@@ -11,6 +11,8 @@ garage:
     annotations:
       tailscale.com/expose: "true"
       tailscale.com/hostname: garage-backup
+    admin:
+      enabled: true
 
   image:
     repository: dxflrs/amd64_garage

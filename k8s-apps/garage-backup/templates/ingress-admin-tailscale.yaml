@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: garage-backup-admin-tailscale
+spec:
+  ingressClassName: tailscale
+  rules:
+    - host: &host garage-backup.snow-delta.ts.net
+      http:
+        paths:
+          - backend:
+              service:
+                name: garage-backup-admin
+                port:
+                  name: admin
+            path: /
+            pathType: Prefix
+  tls:
+    - secretName: garage-backup-admin-tailscale-tls
+      hosts:
+        - *host

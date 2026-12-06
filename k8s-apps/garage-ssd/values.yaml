@@ -14,6 +14,8 @@ garage:
       tailscale.com/expose: "true"
       tailscale.com/hostname: garage-ssd
       tailscale.com/tags: "tag:garage"
+    admin:
+      enabled: true
 
   image:
     repository: dxflrs/amd64_garage
