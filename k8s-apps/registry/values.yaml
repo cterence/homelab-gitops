@@ -18,7 +18,7 @@ app-template:
         main:
           image:
             repository: registry
-            tag: "3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+            tag: "3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469"
           env:
             REGISTRY_HTTP_ADDR: "0.0.0.0:5000"
             REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY: /var/lib/registry
@@ -71,7 +71,7 @@ app-template:
         gc:
           image:
             repository: registry
-            tag: "3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+            tag: "3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469"
           args:
             - garbage-collect
             - --delete-untagged
