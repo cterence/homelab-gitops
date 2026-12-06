@@ -30,9 +30,6 @@ app-template:
                   key: password
             VIKUNJA_DATABASE_TYPE: sqlite
             VIKUNJA_FILES_BASEPATH: /app/vikunja/files
-            # Todoist import needs VIKUNJA_MIGRATION_TODOIST_{ENABLE,CLIENTID,CLIENTSECRET}
-            # and a Todoist OAuth app whose redirect URL is
-            # https://vikunja.terence.cloud/migrate/todoist
           ports:
             - name: http
               containerPort: 3456
