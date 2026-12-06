@@ -97,6 +97,7 @@ This is an [automatically updated](.github/workflows/update-deployed-apps.yaml) 
 | [traefik](./scripts/../k8s-apps/traefik) | A Traefik based Kubernetes ingress controller |
 | [vaultwarden](./scripts/../k8s-apps/vaultwarden) | Unofficial Bitwarden compatible server written in Rust |
 | [velero](./scripts/../k8s-apps/velero) | Backup and migrate Kubernetes applications and their persistent volumes |
+| [vikunja](./scripts/../k8s-apps/vikunja) | Self-hosted task and project manager, an open-source alternative to Todoist |
 | [workbench](./scripts/../k8s-apps/workbench) | ApplicationSet that builds images from workbench/* subdirs |
 | [zigbee2mqtt](./scripts/../k8s-apps/zigbee2mqtt) | Zigbee to MQTT bridge |
 <!-- END deployed-apps -->
