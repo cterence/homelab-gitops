@@ -5,7 +5,7 @@ metadata:
 spec:
   ingressClassName: tailscale
   rules:
-    - host: &host garage-ssd.snow-delta.ts.net
+    - host: &host garage-ssd-admin.snow-delta.ts.net
       http:
         paths:
           - backend:
