@@ -276,6 +276,7 @@ velero:
           - pocket-id
           - qbittorrent
           - vaultwarden
+          - vikunja
           - zigbee2mqtt
         includedResources:
           - po
@@ -316,6 +317,7 @@ velero:
           - pocket-id
           - qbittorrent
           - vaultwarden
+          - vikunja
           - zigbee2mqtt
         includedResources:
           - po

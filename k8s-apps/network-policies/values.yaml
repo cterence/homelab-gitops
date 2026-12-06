@@ -221,6 +221,9 @@ namespaces:
   - name: velero
     defaultDeny: true
     allow: [monitoring]
+  - name: vikunja
+    defaultDeny: true
+    allow: [traefik]
   - name: workbench
     defaultDeny: true
   - name: zigbee2mqtt
