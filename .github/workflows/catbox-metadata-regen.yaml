@@ -6,6 +6,7 @@ on:
       - renovate/org.jetbrains.kotlin.plugin.compose-2.x
     paths:
       - workbench/catbox/android/**
+      - .github/workflows/catbox-metadata-regen.yaml
 
 jobs:
   regen:
