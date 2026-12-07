@@ -22,7 +22,7 @@ app-template:
             - serve
           image:
             repository: registry.snow-delta.ts.net/telegram-hub
-            tag: "22"
+            tag: "23"
             pullPolicy: IfNotPresent
           env:
             TZ: Europe/Paris
