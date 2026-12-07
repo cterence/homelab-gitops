@@ -18,7 +18,7 @@ app-template:
         main:
           image:
             repository: registry.snow-delta.ts.net/device-plugin
-            tag: "10"
+            tag: "11"
             pullPolicy: IfNotPresent
           args:
             - --host-prefix
