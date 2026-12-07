@@ -43,7 +43,6 @@ app-template:
                 secretKeyRef:
                   name: "{{ .Release.Name }}-secret-key"
                   key: password
-            # Kubelet probes send Host: <pod IP>; netpol + traefik allowlist gate access
             PAPERLESS_ALLOWED_HOSTS: "*"
           probes:
             liveness:
