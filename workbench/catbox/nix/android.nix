@@ -129,7 +129,7 @@ let
     '';
     outputHashAlgo = "sha256";
     outputHashMode = "recursive";
-    outputHash = "sha256-etTuxLOuExq99LM4ZXuH4ke2pP4YHpje17/ru8Jmv1w=";
+    outputHash = "sha256-/QbuBHpwxMejHj5E+yoJDLgiM9OUH7sKCru3/c8q+Hk=";
   };
 in
 {
