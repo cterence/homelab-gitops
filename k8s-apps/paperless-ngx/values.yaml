@@ -43,6 +43,7 @@ app-template:
                 secretKeyRef:
                   name: "{{ .Release.Name }}-secret-key"
                   key: password
+            ALLOWED_HOSTS: 10.244.1.0/24
           probes:
             liveness:
               enabled: true
