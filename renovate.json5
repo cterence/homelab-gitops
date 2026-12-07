@@ -14,6 +14,8 @@
   // without this Renovate would treat the branch as modified and rebase.
   gitIgnoredAuthors: ['4999573+homelab-workbench-bump[bot]@users.noreply.github.com'],
   minimumReleaseAge: '2 days',
+  // GHCR, quay, lscr and OCI charts publish no release timestamp; requiring one pends them forever.
+  minimumReleaseAgeBehaviour: 'timestamp-optional',
   gomod: {
     postUpdateOptions: ['gomodTidy', 'gomodUpdateImportPaths'],
   },
