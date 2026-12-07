@@ -23,7 +23,7 @@ app-template:
         main:
           image:
             repository: registry.snow-delta.ts.net/catbox
-            tag: "89"
+            tag: "90"
             pullPolicy: IfNotPresent
           env:
             TZ: Europe/Paris
