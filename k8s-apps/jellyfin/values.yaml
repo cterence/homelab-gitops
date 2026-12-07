@@ -30,7 +30,7 @@ app-template:
         main:
           image:
             repository: lscr.io/linuxserver/jellyfin
-            tag: 12.4ubu2604-ls59@sha256:2f708001387aa9853e744a4a4d572d9970927c479c56d6c9e199f789c5173535
+            tag: 12.4ubu2604-ls62@sha256:9f26191bf81291cc4b5daf8459813b28bbeec8f3ded052d0c17cba892b261f6d
           resources:
             requests:
               homelab.io/render: 1
