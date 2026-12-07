@@ -17,7 +17,7 @@ import (
 	"time"
 
 	cli "github.com/urfave/cli/v3"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // Config is the YAML document mounted into the reconciler.

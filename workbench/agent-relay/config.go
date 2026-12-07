@@ -7,7 +7,7 @@ import (
 	"text/template"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // route maps one webhook path to a Mistral agent invocation.
