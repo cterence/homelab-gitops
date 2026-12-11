@@ -1,8 +1,123 @@
 package main
 
 import (
+	"context"
+	"reflect"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
+
+func newClusterObj(ns, name, storeName, database, size string, major int64) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"})
+	obj.SetNamespace(ns)
+	obj.SetName(name)
+
+	_ = unstructured.SetNestedField(obj.Object, []any{
+		map[string]any{
+			"name":       "barman-cloud.cloudnative-pg.io",
+			"parameters": map[string]any{"barmanObjectName": storeName},
+		},
+	}, "spec", "plugins")
+	_ = unstructured.SetNestedField(obj.Object, size, "spec", "storage", "size")
+	_ = unstructured.SetNestedField(obj.Object, major, "spec", "imageCatalogRef", "major")
+	_ = unstructured.SetNestedField(obj.Object, database, "spec", "bootstrap", "initdb", "database")
+
+	return obj
+}
+
+func newObjectStoreObj(ns, name string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "barmancloud.cnpg.io", Version: "v1", Kind: "ObjectStore"})
+	obj.SetNamespace(ns)
+	obj.SetName(name)
+	obj.Object["spec"] = map[string]any{}
+
+	return obj
+}
+
+func newBackupObj(ns, name, clusterName, phase string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Backup"})
+	obj.SetNamespace(ns)
+	obj.SetName(name)
+
+	_ = unstructured.SetNestedField(obj.Object, clusterName, "spec", "cluster", "name")
+	_ = unstructured.SetNestedField(obj.Object, phase, "status", "phase")
+
+	return obj
+}
+
+// discoveryScheme registers the CNPG GVKs the fake dynamic client must know.
+func discoveryScheme() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+
+	for _, gvk := range []schema.GroupVersionKind{
+		{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"},
+		{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Backup"},
+		{Group: "barmancloud.cnpg.io", Version: "v1", Kind: "ObjectStore"},
+	} {
+		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
+	}
+
+	return scheme
+}
+
+func TestDiscoverClustersBackupOwnership(t *testing.T) {
+	store := newObjectStoreObj("immich", "immich-object-store")
+	blue := newClusterObj("immich", "immich-cnpg-cluster-blue", "immich-object-store", "immich", "5Gi", 17)
+	green := newClusterObj("immich", "immich-cnpg-cluster-green", "immich-object-store", "immich", "5Gi", 17)
+	blueBackup := newBackupObj("immich", "immich-backup-blue", "immich-cnpg-cluster-blue", "completed")
+	bluePending := newBackupObj("immich", "immich-backup-pending", "immich-cnpg-cluster-blue", "running")
+	greenBackup := newBackupObj("immich", "immich-backup-green", "immich-cnpg-cluster-green", "completed")
+
+	tests := []struct {
+		name    string
+		objects []runtime.Object
+		want    []string
+	}{
+		{
+			name:    "completed backup of another cluster does not count",
+			objects: []runtime.Object{store, blue, green, blueBackup},
+			want:    []string{"immich-cnpg-cluster-blue"},
+		},
+		{
+			name:    "own completed backup counts",
+			objects: []runtime.Object{store, blue, green, blueBackup, greenBackup},
+			want:    []string{"immich-cnpg-cluster-blue", "immich-cnpg-cluster-green"},
+		},
+		{
+			name:    "own non-completed backup does not count",
+			objects: []runtime.Object{store, blue, bluePending},
+			want:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Client{dynamic: dynamicfake.NewSimpleDynamicClient(discoveryScheme(), tt.objects...)}
+
+			clusters, err := c.DiscoverClusters(context.Background(), Config{})
+			if err != nil {
+				t.Fatalf("DiscoverClusters: %v", err)
+			}
+
+			var got []string
+			for _, ci := range clusters {
+				got = append(got, ci.Name)
+			}
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("discovered clusters = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestParseStorageBytes(t *testing.T) {
 	tests := []struct {

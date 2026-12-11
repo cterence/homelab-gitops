@@ -214,6 +214,12 @@ func runRestore(ctx context.Context, cfg Config, concurrencyStr string) error {
 
 	_ = g.Wait()
 
+	// An interrupted run is neither a success nor a verification failure;
+	// report the interruption.
+	if err := signalCtx.Err(); err != nil {
+		return fmt.Errorf("run interrupted: %w", err)
+	}
+
 	// Per-cluster cleanup already ran in the pipeline. Skip the deferred
 	// safety-net cleanup unless the run was interrupted, in which case
 	// goroutines may not have fully cleaned up. The errgroup cancels its

@@ -44,12 +44,7 @@ func (c *Client) verifyOne(ctx context.Context, cfg Config, r RestoreResult) Ver
 	if err != nil {
 		slog.Warn("could not find source pod, skipping size comparison", "cluster", r.Info.Name, "error", err)
 
-		vr.Passed = len(restoredSizes) > 0
-		for _, size := range restoredSizes {
-			if size == 0 {
-				vr.Passed = false
-			}
-		}
+		vr.Passed = restoredSizesSane(restoredSizes)
 
 		return vr
 	}
@@ -58,7 +53,7 @@ func (c *Client) verifyOne(ctx context.Context, cfg Config, r RestoreResult) Ver
 	if err != nil {
 		slog.Warn("could not query source DB sizes", "cluster", r.Info.Name, "error", err)
 
-		vr.Passed = len(restoredSizes) > 0
+		vr.Passed = restoredSizesSane(restoredSizes)
 
 		return vr
 	}
@@ -68,6 +63,22 @@ func (c *Client) verifyOne(ctx context.Context, cfg Config, r RestoreResult) Ver
 	vr.Passed = compareDBSizes(sourceSizes, restoredSizes, 0.1)
 
 	return vr
+}
+
+// restoredSizesSane reports whether a restored cluster's database sizes
+// indicate a real restore: at least one database, none of size zero.
+func restoredSizesSane(sizes map[string]int64) bool {
+	if len(sizes) == 0 {
+		return false
+	}
+
+	for _, size := range sizes {
+		if size == 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // getDatabaseSizes execs into the postgres container and returns a map of

@@ -4,6 +4,28 @@ import (
 	"testing"
 )
 
+func TestRestoredSizesSane(t *testing.T) {
+	tests := []struct {
+		name  string
+		sizes map[string]int64
+		want  bool
+	}{
+		{"empty", map[string]int64{}, false},
+		{"single non-zero db", map[string]int64{"db1": 1000}, true},
+		{"zero-size db fails restore", map[string]int64{"db1": 1000, "db2": 0}, false},
+		{"all zero fails", map[string]int64{"db1": 0}, false},
+		{"multiple non-zero dbs", map[string]int64{"temporal": 10000, "temporal_visibility": 5000}, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := restoredSizesSane(tt.sizes); got != tt.want {
+				t.Errorf("restoredSizesSane() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCompareDBSizes(t *testing.T) {
 	tests := []struct {
 		name      string

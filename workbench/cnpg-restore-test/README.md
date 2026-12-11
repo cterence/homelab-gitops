@@ -3,7 +3,7 @@
 Daily restore verification for CloudNativePG clusters. Restores all CNPG
 clusters from their barman-cloud backups into a temporary namespace, verifies
 database integrity by comparing database sizes against the source clusters,
-cleans up all resources, and pushes the results as OTLP metrics.
+cleans up the temporary clusters, and pushes the results as OTLP metrics.
 
 ## How it works
 
@@ -25,8 +25,10 @@ cleans up all resources, and pushes the results as OTLP metrics.
    their sizes against the source cluster. Passes if all databases are
    within 10% of the source.
 
-5. **Cleanup** — Deletes the Cluster, PVCs, ObjectStore, and shared secret
-   immediately after each cluster is verified. No resources are left behind.
+5. **Cleanup** — Deletes the Cluster, PVCs, and ObjectStore
+   immediately after each cluster is verified. The S3 credentials Secret
+   is provisioned by terraform outside the job and is kept; no
+   job-created resources are left behind.
 
 6. **Metrics** — Pushes OTLP gauges to the OpenTelemetry collector, which
    exports them to Prometheus via its Prometheus exporter endpoint.
@@ -58,6 +60,7 @@ go run . --concurrency auto --dry-run=false
 | `--namespace` | `cnpg-restore-test` | Target namespace for restore clusters. |
 | `--concurrency` | `auto` | Max concurrent restores. `auto` picks the highest that fits disk capacity. |
 | `--capacity-margin` | `1.5` | Safety multiplier for disk capacity check. |
+| `--capacity-mountpoint-regex` | `/mnt/mx500-0.` | Prometheus mountpoint regex for capacity check (min across matching nodes). |
 | `--filter` | (empty) | Comma-separated glob patterns to filter clusters by `namespace/name`. |
 | `--prometheus-endpoint` | `http://prometheus:9090` | Prometheus API URL for capacity queries. |
 | `--otel-endpoint` | `opentelemetry-collector:4317` | OTLP gRPC endpoint for pushing metrics. |
@@ -82,7 +85,7 @@ The Helm chart at `k8s-apps/cnpg-restore-test/` deploys:
 - A CronJob running daily at 04:00 UTC (after CNPG backups at 01:00 and Velero at 02:00)
 - A StorageClass `cnpg-restore-test` with `reclaimPolicy: Delete`
 - RBAC (ServiceAccount, ClusterRole, ClusterRoleBinding)
-- PrometheusRule alerts (`CnpgRestoreTestFailed`, `CnpgRestoreTestStale`)
+- PrometheusRule alerts (`CNPGRestoreTestFailed`, `CNPGRestoreTestStale`)
 
 The image is built via Kaniko from `workbench/cnpg-restore-test/`.
 

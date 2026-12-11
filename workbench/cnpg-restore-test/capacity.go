@@ -8,7 +8,12 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"time"
 )
+
+// promHTTPClient bounds each Prometheus query so a wedged Prometheus
+// fails the run instead of hanging it.
+var promHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 // promResponse is the subset of Prometheus API response we need.
 type promResponse struct {
@@ -148,7 +153,7 @@ func queryPrometheusMin(promURL, mountpointRegex string) (int64, error) {
 	q.Set("query", query)
 	u.RawQuery = q.Encode()
 
-	resp, err := http.Get(u.String())
+	resp, err := promHTTPClient.Get(u.String())
 	if err != nil {
 		return 0, fmt.Errorf("prometheus query: %w", err)
 	}
