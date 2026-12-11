@@ -59,10 +59,11 @@ CREATE INDEX users_created_at ON users (created_at);
 
 func TestRowValuesFollowsReferenceTypes(t *testing.T) {
 	tests := []struct {
-		name   string
-		column column
-		field  string
-		want   any
+		name    string
+		column  column
+		field   string
+		want    any
+		wantErr string
 	}{
 		{
 			name:   "datetime column gets the driver's own layout",
@@ -87,6 +88,24 @@ func TestRowValuesFollowsReferenceTypes(t *testing.T) {
 			column: column{name: "retention", pgType: "interval", sqlType: "integer"},
 			field:  "1 day 02:03:04.5",
 			want:   int64(93784500),
+		},
+		{
+			name:   "whole-day interval converts without a time part",
+			column: column{name: "retention", pgType: "interval", sqlType: "integer"},
+			field:  "1 day",
+			want:   int64(86400000),
+		},
+		{
+			name:   "plural whole days convert too",
+			column: column{name: "retention", pgType: "interval", sqlType: "integer"},
+			field:  "2 days",
+			want:   int64(172800000),
+		},
+		{
+			name:    "months are refused loudly",
+			column:  column{name: "retention", pgType: "interval", sqlType: "integer"},
+			field:   "1 mon",
+			wantErr: "months are not convertible to milliseconds",
 		},
 		{
 			name:   "boolean column gets 1",
@@ -119,6 +138,14 @@ func TestRowValuesFollowsReferenceTypes(t *testing.T) {
 			tbl := &table{name: "t", cols: []column{tt.column}}
 
 			got, err := rowValues(tbl, []*column{&tbl.cols[0]}, nil, []string{tt.field}, nil)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("rowValues error = %v, want %q", err, tt.wantErr)
+				}
+
+				return
+			}
+
 			if err != nil {
 				t.Fatalf("rowValues: %v", err)
 			}

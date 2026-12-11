@@ -200,6 +200,35 @@ COPY public.t (id) FROM stdin;
 	}
 }
 
+func TestParseDollarQuoteApostropheInBody(t *testing.T) {
+	const dump = `CREATE FUNCTION public.touch() RETURNS trigger LANGUAGE plpgsql AS $body$
+BEGIN
+  UPDATE t SET n = 1; -- don't
+  RETURN NEW;
+END;
+$body$;
+
+CREATE TABLE public.t (id integer NOT NULL);
+COPY public.t (id) FROM stdin;
+1
+\.
+`
+
+	parsed, rows := parseCollecting(t, dump)
+
+	if len(parsed.tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(parsed.tables))
+	}
+
+	if len(rows) != 1 {
+		t.Errorf("rows = %d, want 1: the apostrophe must not break tag tracking", len(rows))
+	}
+
+	if parsed.skipped["function"] != 1 {
+		t.Errorf("skipped functions = %d, want 1", parsed.skipped["function"])
+	}
+}
+
 func TestParseLongRow(t *testing.T) {
 	// Comfortably past the 16 MB bufio.Scanner default that used to cap rows.
 	payload := strings.Repeat("a", 17<<20)
@@ -226,7 +255,7 @@ INSERT INTO public.events (id, note) VALUES (200, 'inserted');
 
 	db := openTestDB(t)
 
-	result, err := convert(context.Background(), dumpSource(t, dump), db, false, nil)
+	result, err := convertTo(context.Background(), dumpSource(t, dump), db, false, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -255,7 +284,7 @@ COPY public.t (id, n) FROM stdin;
 
 	db := openTestDB(t)
 
-	result, err := convert(context.Background(), dumpSource(t, dump), db, false, nil)
+	result, err := convertTo(context.Background(), dumpSource(t, dump), db, false, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -298,7 +327,7 @@ COPY public.t (id, name) FROM stdin;
 
 	db := openTestDB(t)
 
-	result, err := convert(context.Background(), dumpSource(t, dump), db, false, nil)
+	result, err := convertTo(context.Background(), dumpSource(t, dump), db, false, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -326,7 +355,7 @@ COPY public.t (id) FROM stdin;
 
 	db := openTestDB(t)
 
-	if _, err := convert(context.Background(), dumpSource(t, dump), db, true, nil); err == nil {
+	if _, err := convertTo(context.Background(), dumpSource(t, dump), db, true, nil, nil, nil); err == nil {
 		t.Fatal("expected strict mode to fail on a warning")
 	}
 }
@@ -366,7 +395,7 @@ COPY public.t (id, ts) FROM stdin;
 
 	db := openTestDB(t)
 
-	if _, err := convert(context.Background(), dumpSource(t, dump), db, false, nil); err != nil {
+	if _, err := convertTo(context.Background(), dumpSource(t, dump), db, false, nil, nil, nil); err != nil {
 		t.Fatalf("convert: %v", err)
 	}
 
@@ -407,7 +436,7 @@ COPY other.items (id, name) FROM stdin;
 
 	db := openTestDB(t)
 
-	if _, err := convert(context.Background(), dumpSource(t, dump), db, false, nil); err != nil {
+	if _, err := convertTo(context.Background(), dumpSource(t, dump), db, false, nil, nil, nil); err != nil {
 		t.Fatalf("convert: %v", err)
 	}
 

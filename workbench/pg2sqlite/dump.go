@@ -16,8 +16,6 @@ type rowHandler func(t *table, cols []string, row []string) error
 // it elsewhere in the file.
 type table struct {
 	name    string
-	schema  string
-	pgName  string
 	cols    []column
 	pk      []string
 	unique  [][]string
@@ -151,8 +149,18 @@ func parseDump(r io.Reader, rows rowHandler) (*dump, error) {
 func (d *dump) statement(text string, rows rowHandler) (startsCopy bool, t *table, cols []string, err error) {
 	upper := strings.ToUpper(text)
 
+	create := false
+
+	for _, prefix := range createTablePrefixes {
+		if strings.HasPrefix(upper, prefix) {
+			create = true
+
+			break
+		}
+	}
+
 	switch {
-	case hasAnyPrefix(upper, createTablePrefixes...):
+	case create:
 		return false, nil, nil, d.createTable(text)
 	case strings.HasPrefix(upper, "CREATE UNIQUE INDEX"), strings.HasPrefix(upper, "CREATE INDEX"):
 		d.index(text)
@@ -228,7 +236,7 @@ func (d *dump) createTable(text string) error {
 		return fmt.Errorf("no table name in %q", firstLine(text))
 	}
 
-	t := &table{name: sqliteTableName(schema, name), schema: schema, pgName: name}
+	t := &table{name: sqliteTableName(schema, name)}
 
 	for _, item := range splitTopLevel(rest[open+1:closeIdx], ',') {
 		if item == "" {
@@ -550,7 +558,8 @@ func (t *table) insertColumns(names []string) []*column {
 }
 
 // dollarQuoteTag returns the dollar-quote tag left open by s, or "" when every
-// quote is closed. Handles $$ and $tag$ function bodies.
+// quote is closed. Handles $$ and $tag$ function bodies; single quotes inside
+// an open body are plain text, not SQL string delimiters.
 func dollarQuoteTag(s string) string {
 	open := ""
 	inQ := false
@@ -558,7 +567,9 @@ func dollarQuoteTag(s string) string {
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\'':
-			inQ = !inQ
+			if open == "" {
+				inQ = !inQ
+			}
 		case '$':
 			if inQ {
 				continue
@@ -1377,16 +1388,6 @@ func collapseSpace(s string) string {
 	}
 
 	return strings.TrimSpace(b.String())
-}
-
-func hasAnyPrefix(s string, prefixes ...string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(s, prefix) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // indexWordFold finds the first occurrence of needle in s, ignoring case.

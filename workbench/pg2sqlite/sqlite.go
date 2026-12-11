@@ -364,9 +364,9 @@ func columnValue(col *column, text string) (any, error) {
 	case isIntegerDeclType(col.sqlType) && isTimestampType(col.pgType):
 		return toEpochMillis(text), nil
 	case isIntegerDeclType(col.sqlType) && isIntervalType(col.pgType):
-		ms, ok := intervalMillis(text)
-		if !ok {
-			return nil, fmt.Errorf("%q is not an interval", text)
+		ms, err := intervalMillis(text)
+		if err != nil {
+			return nil, err
 		}
 
 		return ms, nil
@@ -409,13 +409,6 @@ func isTimestampTZ(pgType string) bool {
 
 	return t == "timestamptz" ||
 		(strings.Contains(t, "timestamp") && strings.Contains(t, "with time zone"))
-}
-
-var timestampLayouts = []string{
-	"2006-01-02 15:04:05.999999999-07:00",
-	"2006-01-02 15:04:05.999999999-07",
-	"2006-01-02 15:04:05-07:00",
-	"2006-01-02 15:04:05-07",
 }
 
 // normalizeTimestamp renders a timestamptz value in UTC, matching PostgreSQL's
@@ -490,22 +483,17 @@ func isOctal(c byte) bool {
 // progressEvery is how often a streaming run reports that it is still alive.
 const progressEvery = 4096
 
-// convert creates every table from the dump, then streams the rows into them in
-// a second pass, and finally builds indexes and views. Problems are warned about
-// and skipped rather than failing the run, so a single unsupported object cannot
-// cost the whole conversion.
+// convertTo creates every table from the dump, then streams the rows into them
+// in a second pass, and finally builds indexes and views. An optional reference
+// schema replaces the tables the dump describes, and keep lists the tables
+// whose rows it keeps. Problems are warned about and skipped rather than
+// failing the run, so a single unsupported object cannot cost the conversion.
 //
 // Two passes are what keep memory flat: the first reads the schema only, the
 // second hands one row at a time to the writer. The source must therefore be
 // seekable, which the caller guarantees by spooling stdin to disk.
 //
 // progress, when set, is called every progressEvery rows.
-func convert(ctx context.Context, source io.ReadSeeker, db *sql.DB, strict bool, progress func(rows int)) (*convertResult, error) {
-	return convertTo(ctx, source, db, strict, progress, nil, nil)
-}
-
-// convertTo is convert with an optional reference schema, whose tables replace
-// the ones the dump describes, and the tables whose rows it keeps.
 func convertTo(ctx context.Context, source io.ReadSeeker, db *sql.DB, strict bool, progress func(rows int), ref *refSchema, keep []string) (*convertResult, error) {
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("rewinding dump: %w", err)
@@ -530,7 +518,7 @@ func convertTo(ctx context.Context, source io.ReadSeeker, db *sql.DB, strict boo
 	if ref != nil {
 		resolver = newRefResolver(ref, rep, keep)
 
-		if err := clearTables(ctx, tx, ref, resolver.keepRows()); err != nil {
+		if err := clearTables(ctx, tx, ref, resolver.keep); err != nil {
 			return nil, err
 		}
 	}

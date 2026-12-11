@@ -12,8 +12,12 @@ import (
 	"time"
 )
 
-// mIntervalDays matches the "1 day " prefix pg_dump writes for an interval.
-var mIntervalDays = regexp.MustCompile(`^(\d+)\s+days?\s+`)
+// mIntervalDays matches the day count at the start of a pg_dump interval,
+// with or without a time part after it.
+var mIntervalDays = regexp.MustCompile(`^(\d+)\s+days?\b`)
+
+// mIntervalMonths matches a month count; a month has no fixed millisecond length.
+var mIntervalMonths = regexp.MustCompile(`\bmons?\b`)
 
 // refSchema is the schema an app creates in its own SQLite database. A Postgres
 // schema cannot express what those tables carry: column collations, STRICT and
@@ -219,11 +223,6 @@ func newRefResolver(ref *refSchema, rep *reporter, keep []string) *refResolver {
 	}
 }
 
-// keepRows reports the tables whose contents belong to the reference database.
-func (r *refResolver) keepRows() map[string]bool {
-	return r.keep
-}
-
 // apply points t at its reference definition. Columns the reference does not
 // have keep their rows out of the insert, since the app's own schema decides
 // what a table holds.
@@ -289,10 +288,15 @@ func isIntervalType(pgType string) bool {
 	return strings.TrimSpace(strings.ToLower(pgType)) == "interval"
 }
 
-// intervalMillis reads the interval form pg_dump writes, such as "00:05:00" or
-// "1 day 02:03:04.5", as the milliseconds an app stores in an integer column.
-func intervalMillis(text string) (int64, bool) {
+// intervalMillis reads the interval forms pg_dump writes, such as "00:05:00",
+// "1 day" or "1 day 02:03:04.5", as the milliseconds an app stores in an
+// integer column. Intervals spanning months are refused.
+func intervalMillis(text string) (int64, error) {
 	s := strings.TrimSpace(text)
+
+	if mIntervalMonths.MatchString(s) {
+		return 0, fmt.Errorf("%q: months are not convertible to milliseconds", text)
+	}
 
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimSpace(strings.TrimPrefix(s, "-"))
@@ -302,7 +306,7 @@ func intervalMillis(text string) (int64, bool) {
 	if loc := mIntervalDays.FindStringSubmatch(s); loc != nil {
 		days, err := strconv.Atoi(loc[1])
 		if err != nil {
-			return 0, false
+			return 0, fmt.Errorf("%q is not an interval", text)
 		}
 
 		total += time.Duration(days) * 24 * time.Hour
@@ -310,24 +314,33 @@ func intervalMillis(text string) (int64, bool) {
 		s = strings.TrimSpace(s[len(loc[0]):])
 	}
 
+	// A whole-day interval carries no time part.
+	if s == "" {
+		if neg {
+			total = -total
+		}
+
+		return total.Milliseconds(), nil
+	}
+
 	parts := strings.Split(s, ":")
 	if len(parts) != 3 {
-		return 0, false
+		return 0, fmt.Errorf("%q is not an interval", text)
 	}
 
 	hours, err := strconv.Atoi(parts[0])
 	if err != nil {
-		return 0, false
+		return 0, fmt.Errorf("%q is not an interval", text)
 	}
 
 	minutes, err := strconv.Atoi(parts[1])
 	if err != nil {
-		return 0, false
+		return 0, fmt.Errorf("%q is not an interval", text)
 	}
 
 	seconds, err := strconv.ParseFloat(parts[2], 64)
 	if err != nil {
-		return 0, false
+		return 0, fmt.Errorf("%q is not an interval", text)
 	}
 
 	total += time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute +
@@ -337,14 +350,23 @@ func intervalMillis(text string) (int64, bool) {
 		total = -total
 	}
 
-	return total.Milliseconds(), true
+	return total.Milliseconds(), nil
 }
 
-// sqliteTimeLayout is the format the SQLite drivers write and parse for a time
-// column; PostgreSQL's "+00" offset is not parseable back into time.Time.
-const sqliteTimeLayout = "2006-01-02 15:04:05.999999999-07:00"
+// Every timestamp layout the pipeline knows, kept in one block: the zoned
+// forms pg_dump writes, the plain ones, and what SQLite's drivers read back.
+// PostgreSQL's "+00" offset is not parseable back into time.Time.
+const (
+	dateLayout       = "2006-01-02"
+	sqliteTimeLayout = "2006-01-02 15:04:05.999999999-07:00"
+)
 
-const dateLayout = "2006-01-02"
+var timestampLayouts = []string{
+	sqliteTimeLayout,
+	"2006-01-02 15:04:05.999999999-07",
+	"2006-01-02 15:04:05-07:00",
+	"2006-01-02 15:04:05-07",
+}
 
 var plainTimestampLayouts = []string{
 	"2006-01-02 15:04:05.999999999",
