@@ -91,7 +91,7 @@ app-template:
         main:
           image:
             repository: registry.snow-delta.ts.net/apachewebdav
-            tag: "6"
+            tag: "7"
             pullPolicy: IfNotPresent
           env:
             TZ: Europe/Paris
