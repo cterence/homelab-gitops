@@ -22,7 +22,8 @@ type rawConfig struct {
 	Devices []Device `yaml:"devices"`
 }
 
-var domainLabelRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
+// Kubelet requires lowercase DNS-1123 subdomains for extended resource domains.
+var domainLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 var resourceSegmentRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])*$`)
 
 func (d Device) validate() error {
@@ -59,6 +60,7 @@ func validateConfig(devices []Device) error {
 
 	seenResource := map[string]bool{}
 	seenPath := map[string]bool{}
+	seenSocket := map[string]bool{}
 
 	for _, d := range devices {
 		if err := d.validate(); err != nil {
@@ -73,8 +75,13 @@ func validateConfig(devices []Device) error {
 			return fmt.Errorf("duplicate path %q", d.Path)
 		}
 
+		if seenSocket[socketName(d.Resource)] {
+			return fmt.Errorf("duplicate socket name %q: resource %q collides with an earlier resource", socketName(d.Resource), d.Resource)
+		}
+
 		seenResource[d.Resource] = true
 		seenPath[d.Path] = true
+		seenSocket[socketName(d.Resource)] = true
 	}
 
 	return nil
