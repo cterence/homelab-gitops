@@ -9,7 +9,6 @@ import (
 	dashboardv2 "github.com/grafana/grafana-foundation-sdk/go/dashboardv2"
 	"github.com/grafana/grafana-foundation-sdk/go/prometheus"
 	"github.com/grafana/grafana-foundation-sdk/go/table"
-	"github.com/grafana/grafana-foundation-sdk/go/timeseries"
 )
 
 const (
@@ -78,29 +77,16 @@ func exposedSecretsPanel() *dashboardv2.PanelBuilder {
 }
 
 func stackedSeverityPanel(id float64, title, metric string) *dashboardv2.PanelBuilder {
-	return dashboardv2.NewPanelBuilder().
-		Id(id).
-		Title(title).
-		Data(dashboardv2.NewQueryGroupBuilder().
-			Target(promTarget("A", fmt.Sprintf("sum by (severity) (%s{%s})", metric, nsMatch), "{{severity}}", false))).
-		Visualization(timeseries.NewVisualizationV2Builder().
-			Unit("short").
-			ColorScheme(dashboardv2.NewFieldColorBuilder().Mode(dashboardv2.FieldColorModeIdPaletteClassic)).
-			Thresholds(thresholds(thresholdStep("green", 0))).
-			DrawStyle(common.GraphDrawStyleBars).
-			FillOpacity(40).
-			GradientMode(common.GraphGradientModeOpacity).
-			LineInterpolation(common.LineInterpolationStepAfter).
-			LineWidth(0).
-			ShowPoints(common.VisibilityModeAuto).
-			Stacking(common.NewStackingConfigBuilder().Mode(common.StackingModeNormal).Group("A")).
-			Legend(common.NewVizLegendOptionsBuilder().
-				DisplayMode(common.LegendDisplayModeList).
-				Placement(common.LegendPlacementBottom).
-				ShowLegend(true)).
-			Tooltip(common.NewVizTooltipOptionsBuilder().
-				Mode(common.TooltipDisplayModeMulti).
-				Sort(common.SortOrderDescending)))
+	return timeseriesViz(id, title, "short",
+		[]dashboardv2.Threshold{thresholdStep("green", 0)}, 40,
+		[]*dashboardv2.TargetBuilder{promTarget("A",
+			fmt.Sprintf("sum by (severity) (%s{%s})", metric, nsMatch), "{{severity}}", false)},
+		tsDrawStyle(common.GraphDrawStyleBars),
+		tsGradient(common.GraphGradientModeOpacity),
+		tsInterpolation(common.LineInterpolationStepAfter),
+		tsLineWidth(0),
+		tsStacked(),
+		tsTooltip(common.TooltipDisplayModeMulti, common.SortOrderDescending))
 }
 
 func topImagesPanel() *dashboardv2.PanelBuilder {

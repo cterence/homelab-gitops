@@ -4,7 +4,6 @@ import (
 	"github.com/grafana/grafana-foundation-sdk/go/cog"
 	"github.com/grafana/grafana-foundation-sdk/go/common"
 	dashboardv2 "github.com/grafana/grafana-foundation-sdk/go/dashboardv2"
-	"github.com/grafana/grafana-foundation-sdk/go/timeseries"
 )
 
 const (
@@ -19,56 +18,22 @@ func smartStatPanel(id int, title, expr, unit string, steps []dashboardv2.Thresh
 }
 
 func temperatureTimeseriesPanel() *dashboardv2.PanelBuilder {
-	return dashboardv2.NewPanelBuilder().
-		Id(6).
-		Title("Temperature").
-		Data(dashboardv2.NewQueryGroupBuilder().
-			Target(promTarget("A", currentTemperature, "{{device}}", false))).
-		Visualization(timeseries.NewVisualizationV2Builder().
-			Unit("celsius").
-			ColorScheme(dashboardv2.NewFieldColorBuilder().Mode(dashboardv2.FieldColorModeIdPaletteClassic)).
-			Thresholds(thresholds(thresholdStep("green", 0), thresholdStep("#EAB839", 45), thresholdStep("dark-red", 60))).
-			DrawStyle(common.GraphDrawStyleLine).
-			FillOpacity(0).
-			GradientMode(common.GraphGradientModeNone).
-			LineInterpolation(common.LineInterpolationLinear).
-			LineWidth(1).
-			ShowPoints(common.VisibilityModeAuto).
-			ThresholdsStyle(common.NewGraphThresholdsStyleConfigBuilder().Mode(common.GraphThresholdsStyleModeDashed)).
-			Legend(common.NewVizLegendOptionsBuilder().
-				DisplayMode(common.LegendDisplayModeList).
-				Placement(common.LegendPlacementBottom).
-				ShowLegend(true)).
-			Tooltip(common.NewVizTooltipOptionsBuilder().
-				Mode(common.TooltipDisplayModeSingle).
-				Sort(common.SortOrderNone)))
+	return timeseriesViz(6, "Temperature", "celsius",
+		[]dashboardv2.Threshold{thresholdStep("green", 0), thresholdStep("#EAB839", 45), thresholdStep("dark-red", 60)},
+		0,
+		[]*dashboardv2.TargetBuilder{promTarget("A", currentTemperature, "{{device}}", false)},
+		tsDashedThresholds())
 }
 
 func sectorErrorsPanel() *dashboardv2.PanelBuilder {
-	return dashboardv2.NewPanelBuilder().
-		Id(7).
-		Title("Sector errors").
-		Data(dashboardv2.NewQueryGroupBuilder().
-			Target(promTarget("A", reallocatedSectors, "{{device}} {{attribute_name}}", false)).
-			Target(promTarget("B", pendingSectors, "{{device}} {{attribute_name}}", false))).
-		Visualization(timeseries.NewVisualizationV2Builder().
-			Unit("short").
-			ColorScheme(dashboardv2.NewFieldColorBuilder().Mode(dashboardv2.FieldColorModeIdPaletteClassic)).
-			Thresholds(thresholds(thresholdStep("green", 0), thresholdStep("dark-red", 1))).
-			DrawStyle(common.GraphDrawStyleLine).
-			FillOpacity(0).
-			GradientMode(common.GraphGradientModeNone).
-			LineInterpolation(common.LineInterpolationLinear).
-			LineWidth(1).
-			ShowPoints(common.VisibilityModeAuto).
-			ThresholdsStyle(common.NewGraphThresholdsStyleConfigBuilder().Mode(common.GraphThresholdsStyleModeDashed)).
-			Legend(common.NewVizLegendOptionsBuilder().
-				DisplayMode(common.LegendDisplayModeList).
-				Placement(common.LegendPlacementBottom).
-				ShowLegend(true)).
-			Tooltip(common.NewVizTooltipOptionsBuilder().
-				Mode(common.TooltipDisplayModeSingle).
-				Sort(common.SortOrderNone)))
+	return timeseriesViz(7, "Sector errors", "short",
+		[]dashboardv2.Threshold{thresholdStep("green", 0), thresholdStep("dark-red", 1)},
+		0,
+		[]*dashboardv2.TargetBuilder{
+			promTarget("A", reallocatedSectors, "{{device}} {{attribute_name}}", false),
+			promTarget("B", pendingSectors, "{{device}} {{attribute_name}}", false),
+		},
+		tsDashedThresholds())
 }
 
 func smartctl() *dashboardv2.DashboardBuilder {
