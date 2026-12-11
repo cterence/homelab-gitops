@@ -372,7 +372,7 @@ argocd-mcp-server:
         main:
           image:
             repository: ghcr.io/argoproj-labs/mcp-for-argocd
-            tag: 0.9.0@sha256:dffc6c719d8635be2d5f2c8ad1c0178540325da4b40da0b373307e12b4c48f86
+            tag: v0.9.1@sha256:93dd25194e0d34c4364deda3c907e39049d2023f84f262005359d529e46e0ff9
           args:
             - http
             - --bind-address=0.0.0.0
