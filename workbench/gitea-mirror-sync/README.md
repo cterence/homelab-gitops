@@ -10,7 +10,7 @@ are no longer in the config.
 1. **Load config** — Reads a YAML file (default `/etc/mirrors/mirrors.yaml`)
    declaring the desired mirrors. Derives repo names from clone URLs when
    not specified, applies a default owner and mirror interval, and
-   validates for duplicates.
+   validates intervals and duplicates.
 
 2. **Reconcile desired state** — For each declared mirror, checks whether
    the repo already exists:
@@ -27,17 +27,17 @@ are no longer in the config.
 ## Usage
 
 ```bash
-# Dry run (default): log what would change, don't call mutating APIs
+# Full run (default): apply changes, including prune
 GITEA_URL=https://gitea.example.com \
 GITEA_USER=user \
 GITEA_PASS=token \
 go run .
 
-# Full run
-DRY_RUN=false GITEA_URL=https://gitea.example.com GITEA_USER=user GITEA_PASS=token go run .
+# Dry run: log planned changes, don't call mutating APIs
+DRY_RUN=true GITEA_URL=https://gitea.example.com GITEA_USER=user GITEA_PASS=token go run .
 
 # Prune disabled
-PRUNE=false DRY_RUN=false go run .
+PRUNE=false GITEA_URL=https://gitea.example.com GITEA_USER=user GITEA_PASS=token go run .
 ```
 
 ## Environment variables
@@ -47,7 +47,7 @@ PRUNE=false DRY_RUN=false go run .
 | `GITEA_URL` | (empty) | Gitea base URL (e.g. `https://gitea.example.com`). |
 | `GITEA_USER` | (empty) | Gitea username for basic auth. |
 | `GITEA_PASS` | (empty) | Gitea token / password for basic auth. |
-| `DRY_RUN` | `true` | Log planned changes without applying them. Set `false` to apply. |
+| `DRY_RUN` | `false` | Log planned changes without applying them. Set `true` to preview. |
 | `PRUNE` | `true` | Delete mirrors not present in the config. |
 
 Every variable has a matching flag (`--gitea-url`, `--user`, `--pass`,
@@ -87,7 +87,7 @@ mirrors:
 | `clone_addr` | (required) | Upstream URL to mirror. |
 | `owner` | derived from URL | Gitea owner (user or org) for the mirror. With `ownerFromURL`, derived from the URL's owner segment; otherwise `defaultOwner`. |
 | `name` | derived from URL | Repository name. |
-| `mirror_interval` | `defaultMirrorInterval` | Gitea mirror pull interval (e.g. `8h`). |
+| `mirror_interval` | `defaultMirrorInterval` | Gitea mirror pull interval. Must parse as a Go duration (`time.ParseDuration`, e.g. `8h` — not `7d`). |
 | `private` | unset | Tri-state: unset leaves the repo's visibility untouched on update (Gitea's default on create); `true`/`false` enforces it. |
 | `wiki` | `false` | Whether to mirror the wiki. |
 | `ownerFromURL` | `false` | Derive each mirror's owner from the clone URL's owner segment and auto-create missing orgs. |
@@ -106,16 +106,24 @@ the `mirrorSync` values key (`templates/mirror-sync.yaml`). It renders:
   mounts the ConfigMap at `/etc/mirrors`, reads Gitea credentials from the
   `gitea-admin-credentials` Secret, and runs the reconciler.
 - `PRUNE` is wired from `mirrorSync.prune` (default `true`). `DRY_RUN` is not
-  set by the chart, so it defaults to `true` — set it explicitly to `false`
-  in the env block to apply changes.
+  set by the chart and defaults to `false`, so the deployed CronJob applies
+  changes — including pruning — for real. Set `DRY_RUN: "true"` in the env
+  block to preview only.
 
 Enable/disable the whole thing with `mirrorSync.enabled` (default `true`).
 
 ## Safety
 
+- **Dry run is opt-in.** `DRY_RUN` defaults to `false`; a plain run applies
+  changes and prunes. `DRY_RUN=true` makes no mutating API calls, so a
+  misaligned config can be previewed safely.
+- **Removing an owner from the config does not prune its mirrors.** Only
+  owners still present in the config are scanned for pruning; a fully removed
+  owner's mirrors are left untouched.
+- **Prune deletes any mirror it did not create.** A mirror hand-created in
+  the Gitea UI under a managed owner is not in the config, so prune will
+  delete it.
 - Non-mirror repos are never modified or deleted — the reconciler only
   manages repos it created as mirrors.
-- `DRY_RUN=true` (default) makes no API calls beyond reads, so a misaligned
-  config can be previewed safely.
 - The run has a 5-minute timeout; reconcile and prune are idempotent, so a
   retry simply resumes from the current state.
