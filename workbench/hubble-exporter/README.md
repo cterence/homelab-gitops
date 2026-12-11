@@ -39,7 +39,9 @@ dropped afterwards); the exporter itself is stateless.
 
 ## Caveats
 
-- The `--pod-cidr` flag must match the cluster's actual pod CIDR.
+- The `--pod-cidr` flag must match the cluster's actual pod CIDR. Invalid
+  `--pod-cidr`/`--node-cidr` values (not `<ipv4>/<bits>`) abort at startup with
+  exit code 2 instead of silently misclassifying flows.
 - DNS records only appear once cilium's DNS proxy selects the source pods
   (observation CNP applied to the measured namespaces).
 - If valkey is unavailable, records are treated as novel and logged anyway —

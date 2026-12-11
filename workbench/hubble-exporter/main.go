@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,6 +16,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+// errUsage marks bad flag values; main maps it to exit code 2.
+var errUsage = errors.New("usage")
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -38,11 +42,26 @@ func main() {
 
 	if err := cmd.Run(ctx, os.Args); err != nil {
 		fmt.Fprintf(os.Stderr, "hubble-exporter: %v\n", err)
+
+		if errors.Is(err, errUsage) {
+			os.Exit(2)
+		}
+
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, server, valkeyAddr, podCIDR, nodeCIDR, statePath string, migrate bool) error {
+	// Both CIDRs feed the relay-side filter and classification; a malformed
+	// one would silently record nothing or classify everything as world.
+	if _, _, ok := splitCIDR(podCIDR); !ok {
+		return fmt.Errorf("%w: invalid --pod-cidr %q, want <ipv4>/<bits 0-32>", errUsage, podCIDR)
+	}
+
+	if _, _, ok := splitCIDR(nodeCIDR); !ok {
+		return fmt.Errorf("%w: invalid --node-cidr %q, want <ipv4>/<bits 0-32>", errUsage, nodeCIDR)
+	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	store := NewStore(valkeyAddr)
