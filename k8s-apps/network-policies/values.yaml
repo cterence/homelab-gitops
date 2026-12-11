@@ -111,7 +111,7 @@ namespaces:
   - name: jellyfin
     defaultDeny: true
     allow:
-      [traefik, go-healthcheck, monitoring, jellydash, seerr, koito, holyarrs]
+      [traefik, go-healthcheck, monitoring, jellydash, koito, holyarrs]
   - name: koito
     defaultDeny: true
     allow: [traefik, monitoring, jellyfin]
@@ -196,9 +196,6 @@ namespaces:
   - name: sablier
     defaultDeny: true
     allow: [traefik]
-  - name: seerr
-    defaultDeny: true
-    allow: [traefik, sablier, holyarrs]
   - name: slackmoji
     defaultDeny: true
     allow: [traefik]
