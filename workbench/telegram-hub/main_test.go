@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -86,7 +87,7 @@ func TestSendMessageToolSurfacesDeliveryFailure(t *testing.T) {
 }
 
 func TestTTSArticleToolRejectsNonURL(t *testing.T) {
-	handler := newTTSArticleHandler(discardLogger(), &bot{})
+	handler := newTTSArticleHandler(discardLogger(), &bot{api: &tgbotapi.BotAPI{}})
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ttsArticleInput{URL: "not a url"})
 	if err == nil {
@@ -98,8 +99,21 @@ func TestTTSArticleToolRejectsNonURL(t *testing.T) {
 	}
 }
 
-func TestTTSArticleToolFailsWhenChatIDUnconfigured(t *testing.T) {
+func TestTTSArticleToolFailsWhenBotDisabled(t *testing.T) {
 	handler := newTTSArticleHandler(discardLogger(), &bot{})
+
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ttsArticleInput{URL: "https://example.com/a"})
+	if err == nil {
+		t.Fatal("handler error = nil, want bot-disabled error")
+	}
+
+	if !strings.Contains(err.Error(), "bot disabled") {
+		t.Errorf("handler error = %v, want it to mention 'bot disabled'", err)
+	}
+}
+
+func TestTTSArticleToolFailsWhenChatIDUnconfigured(t *testing.T) {
+	handler := newTTSArticleHandler(discardLogger(), &bot{api: &tgbotapi.BotAPI{}})
 
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, ttsArticleInput{URL: "https://example.com/a"})
 	if err == nil {

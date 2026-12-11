@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -22,6 +24,10 @@ var errSSRF = errors.New("refusing to fetch a private or reserved address")
 
 const extractUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+// maxExtractBytes caps the fetched page size so a huge URL cannot stream
+// into memory unbounded.
+const maxExtractBytes = 10 << 20
 
 // isPublicIP reports whether ip is safe to fetch: not private, loopback,
 // link-local (cloud metadata), multicast or unspecified.
@@ -75,7 +81,16 @@ func extractArticleText(ctx context.Context, pageURL string, httpClient *http.Cl
 		return "", extractionError(resp.StatusCode, pageURL)
 	}
 
-	doc, err := html.Parse(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxExtractBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("reading HTML from %s: %w", pageURL, err)
+	}
+
+	if len(body) > maxExtractBytes {
+		return "", fmt.Errorf("page %s exceeds the %d MiB extraction limit", pageURL, maxExtractBytes>>20)
+	}
+
+	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("parsing HTML from %s: %w", pageURL, err)
 	}

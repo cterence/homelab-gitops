@@ -45,6 +45,11 @@ func (b *bot) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 		return
 	}
 
+	// Channel auto-forwards carry no From; dereferencing nil would crash serve.
+	if update.Message.From == nil {
+		return
+	}
+
 	if update.Message.IsCommand() {
 		if update.Message.Command() == "start" {
 			b.logger.Info("start command", "user_id", update.Message.From.ID)
@@ -161,28 +166,61 @@ func processURL(ctx context.Context, logger *slog.Logger, m *mistralClient, page
 
 	logger.Info("tts generated", "url", pageURL, "bytes", len(audio))
 
-	tempFile := cacheFile + ".temp"
-	if err := os.WriteFile(tempFile, audio, 0o600); err != nil {
+	// Unique temp names keep concurrent same-URL requests from interleaving
+	// writes into the 30-day cache entry.
+	tempPath, err := writeTemp(cacheDir, audio)
+	if err != nil {
 		return "", fmt.Errorf("writing temp audio: %w", err)
 	}
+	defer func() { _ = os.Remove(tempPath) }()
 
 	if remuxEnabled(os.Getenv("TTS_REMUX")) {
-		if err := fixAudioHeader(ctx, tempFile, cacheFile); err != nil {
-			_ = os.Remove(tempFile)
+		remuxed, err := os.CreateTemp(cacheDir, "*.temp")
+		if err != nil {
+			return "", fmt.Errorf("creating remux temp audio: %w", err)
+		}
+
+		remuxPath := remuxed.Name()
+		_ = remuxed.Close()
+
+		defer func() { _ = os.Remove(remuxPath) }()
+
+		if err := fixAudioHeader(ctx, tempPath, remuxPath); err != nil {
 			return "", err
 		}
 
-		logger.Info("audio remuxed", "url", pageURL, "file", cacheFile, "bytes", len(audio))
-
-		if err := os.Remove(tempFile); err != nil {
-			logger.Warn("removing temp audio", "err", err)
+		if err := os.Rename(remuxPath, cacheFile); err != nil {
+			return "", fmt.Errorf("moving remuxed audio into place: %w", err)
 		}
-	} else if err := os.Rename(tempFile, cacheFile); err != nil {
-		_ = os.Remove(tempFile)
+
+		logger.Info("audio remuxed", "url", pageURL, "file", cacheFile, "bytes", len(audio))
+	} else if err := os.Rename(tempPath, cacheFile); err != nil {
 		return "", fmt.Errorf("moving raw audio into place: %w", err)
 	}
 
 	return cacheFile, nil
+}
+
+// writeTemp writes data to a uniquely named file in dir.
+func writeTemp(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, "*.temp")
+	if err != nil {
+		return "", fmt.Errorf("creating temp file: %w", err)
+	}
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+
+		return "", fmt.Errorf("writing temp file: %w", err)
+	}
+
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("closing temp file: %w", err)
+	}
+
+	return f.Name(), nil
 }
 
 // friendlyError maps processing errors to user-facing replies.

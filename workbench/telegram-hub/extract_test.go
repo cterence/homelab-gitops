@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -123,6 +124,22 @@ func TestExtractArticleTextErrorMapping(t *testing.T) {
 				t.Errorf("errors.Is(err, errBlocked) = %v, want %v", errors.Is(err, errBlocked), tt.wantBlock)
 			}
 		})
+	}
+}
+
+func TestExtractArticleTextRejectsOversizedPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 10<<20+1))
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := extractArticleText(context.Background(), server.URL, server.Client())
+	if err == nil {
+		t.Fatal("extractArticleText() error = nil, want size-limit error")
+	}
+
+	if !strings.Contains(err.Error(), "exceeds the 10 MiB extraction limit") {
+		t.Errorf("extractArticleText() error = %v, want it to mention the size limit", err)
 	}
 }
 
