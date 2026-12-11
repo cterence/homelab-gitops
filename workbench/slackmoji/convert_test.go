@@ -8,6 +8,7 @@ import (
 	"image/gif"
 	"image/png"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -692,6 +693,178 @@ func TestPriorityPinRelaxes(t *testing.T) {
 	if report.FramesOut >= report.FramesIn || report.Colors < colorFloor {
 		t.Errorf("frames = %d, colors = %d, want degraded frames at the floor or above",
 			report.FramesOut, report.Colors)
+	}
+}
+
+// bombGIF builds a GIF of many identical full-screen frames cheaply:
+// one encoded frame's image section repeats before the trailer.
+// corrupt zeroes the LZW minimum code size: the block structure stays
+// intact, but the pixels cannot decode.
+func bombGIF(t *testing.T, w, h, frames int, corrupt bool) []byte {
+	t.Helper()
+
+	one := solidGIF(t, w, h, 1)
+
+	// header + logical screen descriptor + global color table
+	packed := one[10]
+
+	pos := 13
+	if packed&0x80 != 0 {
+		pos += 3 << ((packed & 0x7) + 1)
+	}
+
+	section := slices.Clone(one[pos : len(one)-1])
+
+	if corrupt {
+		// GCE precedes the descriptor; zero the LZW minimum code
+		// size behind it so decoding fails while the structure holds
+		desc := bytes.IndexByte(section, 0x2C)
+		lzwOff := desc + 10
+
+		if section[desc+9]&0x80 != 0 {
+			lzwOff += 3 << ((section[desc+9] & 0x7) + 1)
+		}
+
+		section[lzwOff] = 0
+	}
+
+	var buf bytes.Buffer
+	buf.Write(one[:pos])
+
+	for range frames {
+		buf.Write(section)
+	}
+
+	buf.WriteByte(one[len(one)-1])
+
+	return buf.Bytes()
+}
+
+func TestBombGIFStructure(t *testing.T) {
+	g, err := gif.DecodeAll(bytes.NewReader(bombGIF(t, 64, 64, 3, false)))
+	if err != nil {
+		t.Fatalf("bombGIF produced an undecodable gif: %v", err)
+	}
+
+	if len(g.Image) != 3 {
+		t.Fatalf("bombGIF decoded %d frames, want 3", len(g.Image))
+	}
+
+	if _, err := gif.DecodeAll(bytes.NewReader(bombGIF(t, 64, 64, 3, true))); err == nil {
+		t.Fatal("corrupt bomb must fail to decode")
+	}
+}
+
+// a few-KB GIF can claim thousands of full-screen frames: the frame
+// count must be known before any decode allocates a buffer per frame.
+func TestConvertRejectsFullScreenFrameBomb(t *testing.T) {
+	tests := []struct {
+		name    string
+		w, h    int
+		frames  int
+		corrupt bool
+		wantErr string
+	}{
+		{"frame bomb", 512, 512, maxInputFrames + 1, false, "frame limit"},
+		{"frame bomb with undecodable pixels", 256, 256, maxInputFrames + 1, true, "frame limit"},
+		{"total pixel bomb", 2048, 2040, maxInputTotalPx/(2048*2040) + 1, false, "total-pixel limit"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := bombGIF(t, tt.w, tt.h, tt.frames, tt.corrupt)
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+
+			_, _, err := Convert(t.Context(), input, Options{Mode: ModeRatio})
+
+			runtime.ReadMemStats(&after)
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want the %s", err, tt.wantErr)
+			}
+
+			if grew := after.TotalAlloc - before.TotalAlloc; grew > 16<<20 {
+				t.Errorf("rejecting a %d-byte gif allocated %d bytes, want no frame decoded",
+					len(input), grew)
+			}
+		})
+	}
+}
+
+func TestCountGIFFrames(t *testing.T) {
+	// logical screen descriptor: 4x4 screen, GCT with 2 colors
+	lsd := []byte{'G', 'I', 'F', '8', '9', 'a', 4, 0, 4, 0, 0x90, 0, 0, 0, 0, 0, 0, 0, 0}
+	// image descriptor + LZW: no local table, one sub-block, terminator
+	img := []byte{0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x55, 0}
+	// image with a 2-color local color table before the LZW data
+	imgLocal := []byte{0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0, 2, 2, 0x44, 0x55, 0}
+	// graphic control extension with one sub-block
+	gce := []byte{0x21, 0xF9, 4, 0, 10, 0, 0, 0}
+	trailer := []byte{0x3B}
+
+	tests := []struct {
+		name       string
+		data       []byte
+		wantFrames int
+		wantOK     bool
+	}{
+		{"trailer only", append(slices.Clone(lsd), trailer...), 0, true},
+		{"one frame", append(append(slices.Clone(lsd), img...), trailer...), 1, true},
+		{"local color table", append(append(slices.Clone(lsd), imgLocal...), trailer...), 1, true},
+		{
+			"extensions between frames",
+			append(append(append(append(append(slices.Clone(lsd), gce...), img...), gce...), img...), trailer...),
+			2, true,
+		},
+		{"empty data", nil, 0, false},
+		{"short header", []byte{'G', 'I', 'F'}, 0, false},
+		{"bad header", append([]byte("BMP111"), make([]byte, 7)...), 0, false},
+		{"bad block marker", append(slices.Clone(lsd), 0x99), 0, false},
+		{"truncated descriptor", append(slices.Clone(lsd), 0x2C, 0, 0), 0, false},
+		{
+			"truncated sub-block",
+			append(append(slices.Clone(lsd), img[:len(img)-1]...), trailer...),
+			0, false,
+		},
+		{"missing trailer", append(slices.Clone(lsd), img...), 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frames, ok := countGIFFrames(tt.data)
+
+			if frames != tt.wantFrames || ok != tt.wantOK {
+				t.Errorf("countGIFFrames() = %d frames, ok %t; want %d, %t",
+					frames, ok, tt.wantFrames, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestCountGIFFramesMatchesDecoder(t *testing.T) {
+	tests := []struct {
+		name   string
+		data   []byte
+		frames int
+	}{
+		{"solid gif", solidGIF(t, 64, 64, 5), 5},
+		{"bomb gif", bombGIF(t, 64, 64, 3, false), 3},
+		{"single frame", solidGIF(t, 32, 32, 1), 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frames, ok := countGIFFrames(tt.data)
+			if !ok {
+				t.Fatal("countGIFFrames() rejected an encodable gif")
+			}
+
+			if frames != tt.frames {
+				t.Errorf("countGIFFrames() = %d, want %d", frames, tt.frames)
+			}
+		})
 	}
 }
 

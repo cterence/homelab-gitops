@@ -86,7 +86,8 @@ yielded) or 503 (both conversion slots busy).
 - Decode budgets (before any allocation): input at most 4096 px per
   side, 4M pixels per frame, 1000 frames, 64M total pixels. The GIF
   logical screen is four attacker-picked header bytes, so dims are
-  validated from the header before the frames decode.
+  validated from the header and frames are counted from the block
+  structure before any frame decodes.
 - Server-side: conversions run at most 2 at a time and are bounded by
   a 30 s deadline; the context cancels compositing, resizing, probing
   and quantizing at their frame boundaries. The browser adds its own
@@ -102,5 +103,3 @@ pin would change the output.
 ## Notes
 
 - The UI follows the system colour scheme (light and dark).
-- The UI style was dealt with tasteskill (app screen, achromatic-ledger
-  style, seed 2121207780).
