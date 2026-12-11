@@ -158,6 +158,135 @@ func TestWriteUnknownTrackDurationsTruncatesStaleTail(t *testing.T) {
 	}
 }
 
+func TestGenerateScrobble(t *testing.T) {
+	tests := []struct {
+		name    string
+		row     string
+		wantErr bool
+	}{
+		{name: "valid row", row: `{"artist":"Artist","track":"Track","timestamp":"1754948517","url":"https://www.last.fm/music/Artist/_/Track"}`},
+		{name: "invalid JSON", row: `{artist:}`, wantErr: true},
+		{name: "empty artist", row: `{"artist":"","track":"Track","timestamp":"1754948517","url":"https://example.com"}`, wantErr: true},
+		{name: "whitespace-only artist", row: `{"artist":"  ","track":"Track","timestamp":"1754948517","url":"https://example.com"}`, wantErr: true},
+		{name: "empty track", row: `{"artist":"Artist","track":"","timestamp":"1754948517","url":"https://example.com"}`, wantErr: true},
+		{name: "non-numeric timestamp", row: `{"artist":"Artist","track":"Track","timestamp":"not-a-number","url":"https://example.com"}`, wantErr: true},
+		{name: "missing url", row: `{"artist":"Artist","track":"Track","timestamp":"1754948517","url":""}`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := generateScrobble(tt.row)
+
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("generateScrobble(%s) = %+v, want error", tt.row, got)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("generateScrobble(%s) unexpected error: %v", tt.row, err)
+			}
+
+			if got.artist != "Artist" || got.track != "Track" {
+				t.Errorf("generateScrobble artist/track = %s - %s, want Artist - Track", got.artist, got.track)
+			}
+
+			if want := time.Unix(1754948517, 0); !got.timestamp.Equal(want) {
+				t.Errorf("generateScrobble timestamp = %v, want %v", got.timestamp, want)
+			}
+
+			if got.url == "" {
+				t.Error("generateScrobble url is empty, want the row url")
+			}
+		})
+	}
+}
+
+func TestHandlePageBoundary(t *testing.T) {
+	base := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	newScrobble := func(artist, track string, ts time.Time) *scrobble {
+		return &scrobble{artist: artist, track: track, timestamp: ts, trackDuration: 4 * time.Minute}
+	}
+
+	tests := []struct {
+		name         string
+		prevPageLast *scrobble
+		first        *scrobble
+		wantRecorded *scrobble
+	}{
+		{
+			name:         "boundary duplicate records the in-page scrobble",
+			prevPageLast: newScrobble("Artist", "Track", base),
+			first:        newScrobble("Artist", "Track", base.Add(30*time.Second)),
+			wantRecorded: newScrobble("Artist", "Track", base.Add(30*time.Second)),
+		},
+		{
+			name:         "different tracks record nothing",
+			prevPageLast: newScrobble("Artist", "Track", base),
+			first:        newScrobble("Artist", "Other", base.Add(30*time.Second)),
+		},
+		{
+			name:         "different artists record nothing",
+			prevPageLast: newScrobble("Artist", "Track", base),
+			first:        newScrobble("Someone", "Track", base.Add(30*time.Second)),
+		},
+		{
+			name:         "gap above threshold records nothing",
+			prevPageLast: newScrobble("Artist", "Track", base),
+			first:        newScrobble("Artist", "Track", base.Add(3*time.Minute)),
+		},
+		{
+			name:         "equal timestamps record nothing",
+			prevPageLast: newScrobble("Artist", "Track", base),
+			first:        newScrobble("Artist", "Track", base),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Config{
+				CanDelete:          false, // dry run: decisions recorded, no deletion attempted
+				DuplicateThreshold: 50,
+			}
+
+			handlePageBoundary(context.Background(), c, tt.prevPageLast, tt.first)
+
+			wantCount := 0
+			if tt.wantRecorded != nil {
+				wantCount = 1
+			}
+
+			if len(c.deletedScrobbles) != wantCount {
+				t.Fatalf("deletedScrobbles count = %d, want %d", len(c.deletedScrobbles), wantCount)
+			}
+
+			if tt.wantRecorded != nil {
+				recorded := c.deletedScrobbles[0]
+				if recorded.artist != tt.wantRecorded.artist || recorded.track != tt.wantRecorded.track || !recorded.timestamp.Equal(tt.wantRecorded.timestamp) {
+					t.Errorf("recorded scrobble = %s - %s @ %v, want %s - %s @ %v",
+						recorded.artist, recorded.track, recorded.timestamp,
+						tt.wantRecorded.artist, tt.wantRecorded.track, tt.wantRecorded.timestamp)
+				}
+			}
+		})
+	}
+
+	t.Run("already deleted in-page is not recorded twice", func(t *testing.T) {
+		c := &Config{CanDelete: false, DuplicateThreshold: 50}
+
+		first := newScrobble("Artist", "Track", base.Add(30*time.Second))
+		c.deletedScrobbles = append(c.deletedScrobbles, first)
+
+		handlePageBoundary(context.Background(), c, newScrobble("Artist", "Track", base), first)
+
+		if len(c.deletedScrobbles) != 1 {
+			t.Errorf("deletedScrobbles count = %d, want 1 (no duplicate record)", len(c.deletedScrobbles))
+		}
+	})
+}
+
 func TestXPathString(t *testing.T) {
 	tests := []struct {
 		name  string

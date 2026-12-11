@@ -253,7 +253,7 @@ func getScrobbles(c *Config, currentPage int) ([]scrobble, error) {
 		chromedp.Evaluate[chromedp.Void]("let node2 = document.querySelector('.masthead'); node2.parentNode.removeChild(node2)"),
 	)
 	if err != nil {
-		slog.Error("Failed to navigate to page", "page", currentPage, "error", err)
+		return nil, fmt.Errorf("navigating to page %d: %w", currentPage, err)
 	}
 
 	scrobbleRows, err := chromedp.Run(timeoutCtx,
@@ -515,6 +515,8 @@ func cacheTrackDuration(ctx context.Context, c *Config, cacheKey string, duratio
 }
 
 func processScrobblesFromStartToEndPage(ctx context.Context, c *Config, startPage int, endPage int, userTrackDurations durationByTrackByArtist) error {
+	var prevPageLastScrobble *scrobble
+
 	for currentPage := startPage; currentPage >= endPage; currentPage-- {
 		slog.Info("Processing page", "page", currentPage)
 
@@ -525,14 +527,72 @@ func processScrobblesFromStartToEndPage(ctx context.Context, c *Config, startPag
 			return err
 		}
 
-		var previousScrobble *scrobble
-		for _, currentScrobble := range scrobbles {
+		var (
+			previousScrobble *scrobble
+			firstScrobble    *scrobble
+		)
+
+		for i, currentScrobble := range scrobbles {
 			previousScrobble = processPreviousAndCurrentScrobbles(ctx, c, previousScrobble, &currentScrobble, userTrackDurations)
+			if i == 0 {
+				firstScrobble = &currentScrobble
+			}
+
 			c.runStats.processedScrobbles++
+		}
+
+		// The previous page's last scrobble is not carried into the row loop:
+		// a delete click can only target rows in the current page DOM.
+		if prevPageLastScrobble != nil && firstScrobble != nil {
+			handlePageBoundary(ctx, c, prevPageLastScrobble, firstScrobble)
+		}
+
+		if len(scrobbles) > 0 {
+			prevPageLastScrobble = &scrobbles[len(scrobbles)-1]
+		} else {
+			prevPageLastScrobble = nil
 		}
 	}
 
 	return nil
+}
+
+// isDuplicatePair reports whether two successive scrobbles of the same track
+// with distinct timestamps sit below the duplicate threshold.
+func isDuplicatePair(prev, cur *scrobble, duplicateThreshold int) bool {
+	sameTrack := cur.artist == prev.artist && cur.track == prev.track && cur.timestamp != prev.timestamp
+
+	return sameTrack && belowThreshold(prev, cur, duplicateThreshold)
+}
+
+// handlePageBoundary checks the duplicate pair straddling a page boundary.
+// The previous page's row is no longer in the DOM, so the in-page scrobble
+// (the first row of the current page) is the one deleted.
+func handlePageBoundary(ctx context.Context, c *Config, prevPageLast, first *scrobble) {
+	if !isDuplicatePair(prevPageLast, first, c.DuplicateThreshold) {
+		return
+	}
+
+	alreadyHandled := slices.ContainsFunc(c.deletedScrobbles, func(s *scrobble) bool {
+		return s.artist == first.artist && s.track == first.track && s.timestamp.Equal(first.timestamp)
+	})
+	if alreadyHandled {
+		return
+	}
+
+	slog.Info("🎯 Duplicate scrobble detected at page boundary!", "artist", first.artist, "track", first.track)
+
+	if !c.CanDelete {
+		c.deletedScrobbles = append(c.deletedScrobbles, first)
+		return
+	}
+
+	if err := deleteScrobbleWithRetries(ctx, c, first, true); err != nil {
+		slog.Warn("failed to delete boundary duplicate scrobble", "error", err)
+		return
+	}
+
+	c.deletedScrobbles = append(c.deletedScrobbles, first)
 }
 
 func processPreviousAndCurrentScrobbles(ctx context.Context, c *Config, previousScrobble *scrobble, currentScrobble *scrobble, userTrackDurations durationByTrackByArtist) *scrobble {
@@ -550,11 +610,7 @@ func processPreviousAndCurrentScrobbles(ctx context.Context, c *Config, previous
 	slog.Debug("Track duration found", "artist", currentScrobble.artist, "track", currentScrobble.track, "duration", currentScrobble.trackDuration)
 
 	if previousScrobble != nil {
-		sameTrack := currentScrobble.artist == previousScrobble.artist &&
-			currentScrobble.track == previousScrobble.track &&
-			currentScrobble.timestamp != previousScrobble.timestamp
-
-		if sameTrack && belowThreshold(previousScrobble, currentScrobble, c.DuplicateThreshold) {
+		if isDuplicatePair(previousScrobble, currentScrobble, c.DuplicateThreshold) {
 			slog.Info("🎯 Duplicate scrobble detected!", "artist", currentScrobble.artist, "track", currentScrobble.track, "duration", currentScrobble.trackDuration)
 
 			// The previous (older) scrobble is deleted; record that one so the

@@ -16,7 +16,6 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-
 const lastFMLoginURL = "https://www.last.fm/login"
 const cookieFile = "lastfm-cookies.json"
 
