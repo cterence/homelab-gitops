@@ -151,9 +151,9 @@ func partialFor(dir, shaHex string, size int64) (f *os.File, h hash.Hash, have i
 	}
 
 	// Drop the torn tail: a cut mid-chunk leaves unverifiable bytes.
-	// A partial bigger than the claimed size is corrupt: restart.
+	// A partial as big as the file is corrupt: restart.
 	have = fi.Size() / chunkSize * chunkSize
-	if have > size {
+	if have >= size {
 		have = 0
 	}
 

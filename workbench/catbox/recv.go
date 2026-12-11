@@ -20,10 +20,6 @@ import (
 	"tailscale.com/types/key"
 )
 
-// runRecv is the peer's two receive verbs: pull what the stash holds
-// — everything, or the named ids only — or listen for direct sends.
-// Listening never pulls — files park at the stash until the peer
-// asks for them.
 // runRecv pulls held files from the stash — everything, or only the
 // ids named. Listening is a separate command: a pull is an explicit
 // decision.
@@ -172,7 +168,7 @@ type listener struct {
 	inbox string
 	log   *slog.Logger
 	id    *peerID
-	srv   *tailcat.Server // set by runRecv; nil in tests, silencing the path report
+	srv   *tailcat.Server // set by runListen; nil in tests, silencing the path report
 }
 
 // senderPath reports the network path a sender's transfer used; a nil
@@ -294,8 +290,8 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 
 	fmt.Fprintf(os.Stderr, "%s is sending %s directly (%s%s)\n", from, m.FileName, humanBytes(m.Size), resumedSuffix(have))
 
-	// The sender's cache rides the direct path: hand it our roster
-	// view so it stays fresh without stash contact.
+	// The roster view rides the wire for other clients; this binary
+	// caches none of it — the stash is the roster source.
 	members, _ := loadRoster(rosterPath(peerConfigDir()))
 
 	if err := writeMsg(rwc, msg{Op: opReady, OK: true, Have: have, Members: members}); err != nil {

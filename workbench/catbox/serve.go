@@ -260,9 +260,6 @@ func (st *stash) reloadRoster() {
 	st.mu.Unlock()
 }
 
-// removeMemberLocal is the stash-side remove: rewrite the roster on
-// disk and sweep the member's parked items. The running stash picks
-// the edit up on its next message (reloadRoster).
 // ensureStashDir refuses directories that are not a stash data dir:
 // a peer's config dir also holds a roster.json, but it is a cache —
 // editing it would report success while changing nothing. The stash
@@ -409,18 +406,19 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 
 		if ident, kerr := parseNodeKey(m.Key); kerr == nil {
 			st.mu.Lock()
-
-			for i := range st.roster {
-				if st.roster[i].Name == cur.Name {
-					st.roster[i].Name = newName
-					st.roster[i].Key = ident
-					st.roster[i].Addr = tailcat.Addr(m.Addr)
-				}
-			}
-
 			members := append([]member(nil), st.roster...)
 			st.mu.Unlock()
 
+			for i := range members {
+				if members[i].Name == cur.Name {
+					members[i].Name = newName
+					members[i].Key = ident
+					members[i].Addr = tailcat.Addr(m.Addr)
+				}
+			}
+
+			// Save before the swap: a failed save leaves memory
+			// holding what disk holds.
 			if err := saveRoster(rosterPath(st.dir), members); err != nil {
 				st.log.Error("saving roster", "err", err)
 
@@ -428,6 +426,10 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 
 				return // no retarget: the disk roster keeps the old name
 			}
+
+			st.mu.Lock()
+			st.roster = members
+			st.mu.Unlock()
 		}
 
 		if newName != cur.Name {
@@ -470,10 +472,11 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 	}
 
 	st.mu.Lock()
-	st.roster = append(st.roster, member{Name: m.Name, Key: ident, DialKey: peer, Addr: tailcat.Addr(m.Addr), Admin: admin, Joined: time.Now().Unix()})
-	members := append([]member(nil), st.roster...)
+	members := append(append([]member(nil), st.roster...), member{Name: m.Name, Key: ident, DialKey: peer, Addr: tailcat.Addr(m.Addr), Admin: admin, Joined: time.Now().Unix()})
 	st.mu.Unlock()
 
+	// Save before the swap: a failed save must not admit the member
+	// into memory.
 	if err := saveRoster(rosterPath(st.dir), members); err != nil {
 		st.log.Error("saving roster", "err", err)
 
@@ -481,6 +484,10 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 
 		return
 	}
+
+	st.mu.Lock()
+	st.roster = members
+	st.mu.Unlock()
 
 	st.log.Info("member joined", "name", m.Name, "admin", admin, "listening", m.Addr != "")
 
@@ -977,14 +984,7 @@ func (st *stash) opRemove(rwc io.ReadWriteCloser, me member, m msg) {
 		target = m.Target
 	}
 
-	st.mu.Lock()
-
-	kept, ok := removeMember(st.roster, target)
-	if ok {
-		st.roster = kept
-	}
-	st.mu.Unlock()
-
+	kept, ok := removeMember(st.members(), target)
 	if !ok {
 		_ = writeMsg(rwc, msg{Op: opAcked, Err: "unknown member " + target})
 
@@ -998,6 +998,12 @@ func (st *stash) opRemove(rwc io.ReadWriteCloser, me member, m msg) {
 
 		return // the removal is not durable: don't sweep the member's files
 	}
+
+	// Swap only on success: a failed save that half-applied would lock
+	// the member out until restart.
+	st.mu.Lock()
+	st.roster = kept
+	st.mu.Unlock()
 
 	if metas, err := st.spool.items(); err == nil {
 		for _, meta := range metas {

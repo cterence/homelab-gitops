@@ -66,7 +66,7 @@ catbox help
   members rejoin with invites, the first rejoin bootstraps as admin
   again. Logs never contain the address or any key material.
 - `addr` prints the stash's tailcat address from its data dir:
-  `kubectl -n catbox exec catbox-0 -- catbox addr`. Run inside the
+  `kubectl -n catbox exec deploy/catbox-main -- catbox addr`. Run inside the
   cluster; the address is a bearer capability, treat it like a
   password. It never creates the identity — only `serve` does.
 - `join <name> <token>` registers this machine under a lowercase-slug
@@ -192,10 +192,12 @@ catbox help
 
 ## Deployment
 
-Deployed as the `catbox` umbrella chart (`k8s-apps/catbox`):
-statefulset, one PVC at `/data` (identity, roster, spool — the only
-irreplaceable file is `identity.json`), health on `:8081` at
-`/healthz`. The health listener also serves Prometheus gauges at
+Deployed as the `catbox` umbrella chart (`k8s-apps/catbox`): a
+single-replica Deployment (strategy `Recreate`, so the pod name is
+`catbox-main-<hash>`) with one PVC at `/data` (identity, roster, spool
+— the only irreplaceable file is `identity.json`), health on
+`:38081` at `/healthz`. The health listener also serves Prometheus
+gauges at
 `/metrics`: `catbox_spool_items`, `catbox_spool_bytes`,
 `catbox_spool_cap_bytes`, `catbox_members`. A PodMonitor
 (`podMonitor.main` in the chart's values) scrapes them. Image

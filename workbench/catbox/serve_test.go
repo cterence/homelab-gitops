@@ -825,6 +825,11 @@ func TestJoinRefusedWhenRosterSaveFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "roster") {
 		t.Fatalf("join must be refused when the roster save fails, got %v", err)
 	}
+
+	// The refused join must leave the in-memory roster alone too.
+	if _, ok := memberByName(st.members(), "laptop"); ok {
+		t.Fatal("laptop joined in memory despite the failed roster save")
+	}
 }
 
 // A rename whose roster save fails must not retarget parked files:
@@ -883,6 +888,15 @@ func TestRenameRefusedWhenRosterSaveFails(t *testing.T) {
 	if len(metas) != 1 || metas[0].Target != "nas" {
 		t.Fatalf("parked file must keep its target when the rename fails: %+v", metas)
 	}
+
+	// The refused rename must leave the in-memory roster alone too.
+	if _, ok := memberByName(st.members(), "nas2"); ok {
+		t.Fatal("rename landed in memory despite the failed roster save")
+	}
+
+	if _, ok := memberByName(st.members(), "nas"); !ok {
+		t.Fatal("nas lost from memory when the rename's roster save failed")
+	}
 }
 
 // A removal whose roster save fails must be refused: the client must
@@ -916,6 +930,12 @@ func TestRemoveRefusedWhenRosterSaveFails(t *testing.T) {
 
 	if err := clientRemove(conn, "nas"); err == nil || !strings.Contains(err.Error(), "roster") {
 		t.Fatalf("remove must be refused when the roster save fails, got %v", err)
+	}
+
+	// The refused remove must leave the in-memory roster alone too:
+	// a half-applied one locks the member out until restart.
+	if _, ok := memberByName(st.members(), "nas"); !ok {
+		t.Fatal("nas removed from memory despite the failed roster save")
 	}
 }
 

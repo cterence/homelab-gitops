@@ -652,12 +652,6 @@ func directSend(ctx context.Context, c *tailcat.Client, dialTimeout time.Duratio
 		return 0, "", fmt.Errorf("target refused: %s", m.Err)
 	}
 
-	// The listener's opReady carries its roster view: the cache stays
-	// fresh on the direct path without stash contact.
-	if len(m.Members) > 0 {
-		_ = saveRoster(rosterPath(peerConfigDir()), m.Members)
-	}
-
 	// The listener's partial decides where the stream continues; only
 	// a chunk-aligned prefix of a smaller file can be trusted. The
 	// seek is unconditional: a later attempt re-enters with the file
@@ -1047,8 +1041,11 @@ func clientStatusJSON(rwc io.ReadWriter, out io.Writer, id *peerID) error {
 }
 
 // uniquePath returns dir/name, or dir/base(N).ext when it already
-// exists, so received files never overwrite each other.
+// exists, so received files never overwrite each other. The name is
+// wire-controlled: base() keeps it inside dir.
 func uniquePath(dir, name string) string {
+	name = filepath.Base(name)
+
 	dst := filepath.Join(dir, name)
 	if _, err := os.Stat(dst); err != nil {
 		return dst

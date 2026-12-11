@@ -159,6 +159,36 @@ func TestPartialFor(t *testing.T) {
 		}
 	})
 
+	t.Run("complete partial restarts", func(t *testing.T) {
+		// Every byte arrived but the transfer died before completion:
+		// resuming at the end wedges the next attempt's sealed stream.
+		size := int64(4 * chunkSize)
+		p := partialPath(dir, shaHex, size)
+
+		if err := os.WriteFile(p, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		f, _, have, _, err := partialFor(dir, shaHex, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+
+		if have != 0 {
+			t.Fatalf("have=%d, want 0 for a complete partial", have)
+		}
+
+		fi, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if fi.Size() != 0 {
+			t.Fatalf("partial kept %d bytes, want it truncated to 0", fi.Size())
+		}
+	})
+
 	t.Run("empty sha is not resumable", func(t *testing.T) {
 		f, _, have, resumable, err := partialFor(dir, "", 4096)
 		if err != nil {
