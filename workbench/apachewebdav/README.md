@@ -20,7 +20,7 @@ environment variables and then `exec`s httpd:
 - `LOCATION` — path prefix served by the DAV alias (default `/`)
 - `AUTH_TYPE` — `Basic` (default) or `Digest`
 - `REALM` — auth realm name
-- `USERNAME` / `PASSWORD` — credentials written to `/user.passwd`
+- `USERNAME` / `PASSWORD` — credentials written to `/var/lib/dav/user.passwd`
 - `ANONYMOUS_METHODS` — methods allowed without auth, or `ALL`
 - `SSL_CERT` — `selfsigned` generates a cert for `/cert.pem`+`/privkey.pem`
 - `PUID` / `PGID` / `PUMASK` — uid/gid/umask httpd runs as (default 1000)
@@ -31,7 +31,7 @@ WebDAV content lives in `/var/lib/dav/data`; the lock database is
 
 ## Deployment
 
-Consumed by `k8s-apps/audiobookshelf` and `k8s-apps/calibre-web` (webdav
-sidecar containers), image `registry.snow-delta.ts.net/apachewebdav:<tag>`
-matching `build.yaml`. Bump both tags together on changes. When the httpd
-base version changes, update the FROM image and bump the tags.
+Consumed by `k8s-apps/audiobookshelf` (webdav sidecar container), image
+`registry.snow-delta.ts.net/apachewebdav:<tag>`
+matching `build.yaml`. When the httpd base version changes, update the FROM
+image — CI bumps the tag on merge.

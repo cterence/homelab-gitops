@@ -33,14 +33,14 @@ loss.
    export AWS_SECRET_ACCESS_KEY="$(kubectl get secret -n velero backblaze-credentials -o jsonpath='{.data.config}' | base64 -d | awk '/aws_secret_access_key/ {print $3}' | tr -d '"')"
    ```
 2. Connect kopia to the repository. Repo name is
-   `<namespace>-<bsl>-kopia` (e.g. `versity-gw-v2-kopia` = namespace
-   `versity-gw` on BSL `v2` → prefix `v2/kopia/versity-gw/`). The
+   `<namespace>-<bsl>-kopia` (e.g. `immich-backblaze-kopia` = namespace
+   `immich` on BSL `backblaze` → prefix `v1/kopia/immich/`). The
    user/hostname override is mandatory, otherwise kopia rejects the
    run with `maintenance must be run by designated user: default@default`:
    ```sh
    kopia repo connect s3 \
      --bucket=velero-backup-tch \
-     --prefix=v2/kopia/<ns>/ \
+     --prefix=v1/kopia/<ns>/ \
      --endpoint=s3.eu-central-003.backblazeb2.com \
      --override-username=default \
      --override-hostname=default \
@@ -74,7 +74,7 @@ loss.
   it deletes nothing and only adds duplicates.
 - Per-content errors are in `~/Library/Logs/kopia/content-logs/` (not
   in console output or cli-logs).
-- Make sure no velero backup window overlaps the operation (v2
-  schedule: ~04:10, maintenance ~15:09 UTC).
+- Make sure no velero backup window overlaps the operation (backblaze
+  schedule: daily 02:00; garage-backup: every 8h; maintenance ~15:09 UTC).
 - Do not touch the Loki alert: it correctly detected the incident (one
   line per day is enough to trigger it, by design).

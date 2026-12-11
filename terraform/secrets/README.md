@@ -23,9 +23,9 @@ Notes:
   the file, but apps usually read it at start — restart anyway), CronJob pods
   (pick up on next run, no action).
 - Reloader auto-restarts controllers annotated `reloader.stakater.com/auto:
-  "true"` when their Secret changes (verified: argocd-mcp-server,
-  arr-stack-qbittorrent, slskd (music), grafana-mcp-server, paperless-ngx,
-  telegram-hub, niks3, registry-main). The manual commands below apply to
+  "true"` when their Secret changes (verified: argocd-mcp-server, qbittorrent,
+  slskd (music), grafana-mcp-server, paperless-ngx, telegram-hub, niks3,
+  registry). The manual commands below apply to
   everything else — and work as a fallback for Reloader-covered pods too.
 - Check a rotated secret landed:
 
@@ -64,11 +64,6 @@ openssl rand -hex 32
 Also paste it into the GitHub repo webhook pointing at the argocd webhook
 endpoint (repo → Settings → Webhooks). Live-reloaded, no restart.
 
-### argocd-notifications-controller-secret (`telegram-token`)
-
-Unused — `notifications.enabled=false` in `k8s-apps/argocd/values.yaml`, no
-controller runs. Do not rotate.
-
 ### argocd-mcp-credentials (`api-token`)
 
 An ArgoCD account token: UI (user → API Tokens) or
@@ -82,25 +77,15 @@ only revocation — JWTs carry no expiry unless set with `--expires-in`).
 kubectl -n argocd rollout restart deploy/argocd-mcp-server
 ```
 
-## arr-stack
-
-### configarr-secrets (`secrets.yml`)
-
-Arr API keys (all *arr apps), collected in one file. The keys rotate in each
-app UI (Settings → General → API Key). Consumer is a CronJob — next run picks
-the file up. Trigger immediately:
-
-```sh
-kubectl -n arr-stack create job --from=cronjob/arr-stack-configarr configarr-manual
-```
+## qbittorrent
 
 ### gluetun-wg-vm-keys (`WIREGUARD_*`)
 
-sidecar (initContainer, `restartPolicy: Always`) of the arr-stack qbittorrent
-pod, via `envFrom`. Only `WIREGUARD_PRIVATE_KEY` rotates —
+initContainer (`restartPolicy: Always`) of the qbittorrent pod, via `envFrom`.
+Only `WIREGUARD_PRIVATE_KEY` rotates —
 `WIREGUARD_PUBLIC_KEY`/`ENDPOINT_*` are the server's values (free-oracle-arm-1,
 port 51820) and the tunnel IP `192.168.2.2/32` is fixed in
-`k8s-apps/arr-stack/values.yaml` (`WIREGUARD_ADDRESSES`). The new public key
+`k8s-apps/qbittorrent/values.yaml` (`WIREGUARD_ADDRESSES`). The new public key
 must be registered on the WireGuard server before the sidecar reconnects with
 the new private key. During the gap, the `WireguardTunnelDown` alert fires
 (probe to 192.168.2.1 through the tunnel).
@@ -119,28 +104,16 @@ the new private key. During the gap, the `WireguardTunnelDown` alert fires
    ```
 3. Update the secret and apply — Reloader then restarts the pod by itself:
    ```sh
-   sops edit secrets.yaml    # arr-stack.gluetun-wg-vm-keys.WIREGUARD_PRIVATE_KEY
+   sops edit secrets.yaml    # qbittorrent.gluetun-wg-vm-keys.WIREGUARD_PRIVATE_KEY
    terraform apply
-   kubectl -n arr-stack rollout restart deploy/arr-stack-qbittorrent   # fallback
+   kubectl -n qbittorrent rollout restart deploy/qbittorrent   # fallback
    ```
 4. Verify:
    ```sh
-   kubectl -n arr-stack exec deploy/arr-stack-qbittorrent -c gluetun -- wg show
-   # latest handshake + probe_success{service="arr-stack-qbittorrent"} == 1
+   kubectl -n qbittorrent exec deploy/qbittorrent -c gluetun -- wg show
+   # latest handshake + probe_success{service="qbittorrent"} == 1
    ```
 5. Clean up: `rm client.key client.pub`
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
-
-Verify the next scheduled backup completes and instance logs show WAL
-archiving succeeding.
 
 ## external-dns
 
@@ -202,20 +175,6 @@ apply in one sitting (a brief login break).
 
 ```sh
 kubectl -n immich rollout restart deploy/immich-server   # config template env
-```
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow --read --write cnpg-backups
---key cnpg-backups` (garage section), sops + terraform apply. No CNPG restart
-needed — the barman-cloud plugin sidecar reads the ObjectStore and secret live.
-Verify:
-
-```sh
-kubectl -n immich exec <pod> -c postgres -- psql -X -tA -c \
-  "select last_archived_time, last_failed_time from pg_stat_archiver"
 ```
 
 ## monitoring
@@ -294,22 +253,14 @@ kubectl -n niks3 rollout restart deploy/niks3
 
 ### s3-credentials (`access-key`, `secret-key`)
 
-The niks3 backing store key (bucket `nix-cache` on garage). Rotate via
-`/garage key create nix-cache` + `bucket allow` (garage section), sops +
+The niks3 backing store key (bucket `niks3` on the garage-ssd instance,
+endpoint `garage-ssd.garage-ssd:3900`). Rotate via
+`/garage key create niks3` + `bucket allow` on garage-ssd (garage section), sops +
 terraform apply; niks3 re-reads the secret (Reloader restarts it):
 
 ```sh
 kubectl -n niks3 rollout restart deploy/niks3
 ```
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
 
 ## paperless-ngx
 
@@ -321,15 +272,6 @@ The Pocket ID client secret sits inside the JSON blob — rebuild the whole JSON
 ```sh
 kubectl -n paperless-ngx rollout restart deploy/paperless-ngx
 ```
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
 
 ## pocket-id
 
@@ -360,15 +302,6 @@ keys; delete the old one.
 ```sh
 kubectl -n pocket-id rollout restart sts/pocket-id
 ```
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
 
 ## lastfm-scrobble-deduplicator
 
@@ -431,20 +364,6 @@ Generate the hash on NixOS with `nix shell nixpkgs#libargon2.out` (provides
 the `argon2` CLI); a mangled PHC string fails the /admin login while the
 logs only say `Invalid admin token`.
 
-### vaultwarden-installation (`PUSH_INSTALLATION_ID`, `PUSH_INSTALLATION_KEY`)
-
-Unused — chart has `pushNotifications: {}`. If enabling push, register at
-bitwarden.com/host first.
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
-
 ## velero
 
 ### backblaze-credentials (`config`)
@@ -492,9 +411,11 @@ storage become unrestorable when that storage goes away.
 
 ### garage-credentials (`config`)
 
-ini file (format as above) for velero's garage BSL (`s3://velero/<prefix>`,
-endpoint `http://garage.garage.svc:3900`). Rotate via
-`/garage key create velero` + `bucket allow` (garage section), sops +
+ini file (format as above) for velero's garage BSL: storageLocation
+`garage-backup` (`s3://velero/<prefix>`), which points at the dedicated
+garage-backup instance (`http://garage-backup.garage-backup:3900`), not the
+main garage. Rotate via `/garage key create velero` + `bucket allow` on
+garage-backup (garage section), sops +
 terraform apply, then:
 
 ```sh
@@ -505,22 +426,33 @@ kubectl -n velero rollout restart deploy/velero ds/node-agent
 
 ### garage-rpc-secret (`rpcSecret`)
 
-The gateways' cluster auth secret (env-injected by the terraform-created
-`garage-rpc-secret`). Also the admin credential: the `garage` CLI authenticates
-over RPC with it, and it is already in the pod env — CLI calls from inside the
-pod need no credentials at all. No S3-side effect; rotate = sops + terraform
-apply (Reloader restarts the StatefulSet).
+Each garage instance has its own RPC secret, env-injected by the
+terraform-created secret of the same name — sops entries `garage`,
+`garage-backup` and `garage-ssd`, each `garage-rpc-secret.rpcSecret`. Also
+the admin credential: the `garage` CLI authenticates over RPC with it, and it
+is already in the pod env — CLI calls from inside the pod need no credentials
+at all. No S3-side effect; rotate = sops + terraform apply. No garage
+StatefulSet carries a Reloader annotation, so restart it by hand:
 
 ```sh
 kubectl -n garage exec sts/garage -c garage -- /garage status
+kubectl -n garage rollout restart sts/garage   # ditto garage-backup / garage-ssd
 ```
 
-### S3 keys (`cnpg-backups`, `velero`, `nix-cache`, `terraform-states`, `obsidian`)
+### S3 keys (per instance)
 
-One key per bucket, created in-pod with the CLI. Garage keys have no secret
-rotation command — "rotating" means: create the replacement, `bucket allow`
-it, sops + terraform apply, re-point consumers, delete the old key and its
-permissions:
+One key per bucket, created in-pod with the CLI on the instance that owns the
+bucket. Sops-managed keys:
+
+- `garage` (main): `cnpg-backups` — the shared CNPG backup key pair (nine
+  sops entries, see the shared cnpg-backup-s3-creds section) — plus the
+  opencloud storage key (`opencloud.garage-credentials`).
+- `garage-backup`: `velero` — velero's BSL key (`velero.garage-credentials`).
+- `garage-ssd`: `niks3` — the niks3 backing store (`niks3.s3-credentials`).
+
+Garage keys have no secret rotation command — "rotating" means: create the
+replacement, `bucket allow` it, sops + terraform apply, re-point consumers,
+delete the old key and its permissions:
 
 ```sh
 kubectl -n garage exec sts/garage -c garage -- /garage key create cnpg-backups
@@ -532,7 +464,8 @@ kubectl -n garage exec sts/garage -c garage -- /garage bucket allow \
 Remote CLI from a laptop: `kubectl -n garage port-forward sts/garage 3901:3901`
 then `garage --rpc-host <full-node-id>@localhost:3901 -s "$RPC_SECRET" status`
 (get the node id with `/garage node id`; RPC is port 3901, the admin HTTP API
-is 3903 and never used by the CLI).
+is 3903 and never used by the CLI). For garage-backup and garage-ssd, same
+commands against their own namespace and StatefulSet.
 
 ### Verifying CNPG WAL archiving
 
@@ -587,37 +520,31 @@ kubectl -n telegram-hub rollout restart deploy/telegram-hub
 
 Dashboard → My Profile → API Tokens → Create; DNS Read + DNS Write + Zone
 Read on the zone (dns-01 only; same scope rules as external-dns). Old and new
-coexist — revoke the old after verify. Used by both ClusterIssuers, read per
-challenge — no restart. Verify on the next issuance
+coexist — revoke the old after verify. Used by the letsencrypt and
+letsencrypt-staging ClusterIssuers (the selfsigned and client-auth issuers
+do not read it), per challenge — no restart. Verify on the next issuance
 (`kubectl get certificaterequest -A`).
 
-## home-assistant
+## cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`) — shared
 
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
+One garage S3 key pair, bucket `cnpg-backups` on the main garage instance
+(endpoint `http://garage.garage:3900`), backs every CNPG cluster's backup and
+WAL archiving. One sops entry per consuming namespace — all nine must change
+together:
 
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
+- jellystat (app archived — sops entry still present)
+- immich
+- niks3
+- paperless-ngx
+- pocket-id
+- vaultwarden
+- home-assistant
+- gitea
+- cnpg-restore-test (no live workload — the next restore test picks the new
+  pair up)
 
-## gitea
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Keys are the shared garage `cnpg-backups` S3 key pair (all nine namespaces use
-it; all nine sops entries must change together). Rotate via
-`/garage key create cnpg-backups` + `bucket allow` (garage section), sops +
-terraform apply. No CNPG restart needed — the barman-cloud plugin sidecar
-reads the ObjectStore and secret live. Verify with the pg_stat_archiver query
-(garage section).
-
-## cnpg-restore-test
-
-### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
-
-Restore-test credentials use the shared garage `cnpg-backups` pair — rotate
-it together with the other nine. No live workload — the next restore test picks the new pair up.
-The first post-migration restore test against garage is the end-to-end proof
-of the whole cutover.
+Rotate via `/garage key create cnpg-backups` + `bucket allow` (garage
+section), sops + terraform apply. No CNPG restart needed — the barman-cloud
+plugin sidecar reads the ObjectStore and the credentials secret live. Verify
+per cluster with the pg_stat_archiver query (garage section) and check the
+next scheduled backup completes.

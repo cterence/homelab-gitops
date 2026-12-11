@@ -13,7 +13,7 @@ If using git worktrees:
 The root `flake.nix` provides the tool shell and pre-commit checks for the workbench apps.
 
 - `nix develop` — tool shell (go 1.27, golangci-lint, gotools, gitleaks, uv). Entering it installs the prek hooks into `.git/hooks/pre-commit`.
-- Hooks run at commit time: gitleaks (secrets), gofmt (all `workbench/**.go`), and per-app `golangci-lint run` + `go vet ./...` for each Go module under `workbench/`. Hook entries are absolute nix store paths, so they also work from environments without the dev shell on PATH (e.g. VS Code git).
+- Hooks run at commit time: gitleaks (secrets), gofmt (all `workbench/**.go`), and per-app `golangci-lint run` + `go vet ./...` for the apps listed in `flake.nix`'s `goApps`. Other Go modules are linted by `workbench-ci.yaml` on PRs only. Hook entries are absolute nix store paths, so they also work from environments without the dev shell on PATH (e.g. VS Code git).
 - `nix flake check` — runs the full hook set over the repo; run it before pushing.
 - After changing hooks in `flake.nix`, re-enter `nix develop` once to refresh the installed config.
 - Staticcheck runs through golangci-lint's `staticcheck` linter (the standalone package is gone from nixpkgs).
@@ -28,7 +28,7 @@ charts/        Shared Helm charts rendered as extra Application sources
 workbench/     Go source code + Dockerfiles for self-built images
 scripts/       Helper scripts (deployed-apps table, pv-diff)
 docs/runbooks/   Runbooks for recurring manual interventions
-terraform/     Infrastructure provisioning (secrets, external-secrets)
+terraform/     Infrastructure provisioning (secrets)
 ```
 
 ## Secrets
@@ -48,8 +48,7 @@ land in terraform state). Rules:
 - Prefer creating the secret in the target namespace with terraform over
   external-secrets cross-namespace sharing. ES (ClusterSecretStore per source
   namespace + RBAC in `k8s-apps/external-secrets/values.yaml` +
-  ExternalSecret in the consumer) is only warranted for wide distribution,
-  e.g. `registry-pull-secret` fanned out to many namespaces.
+  ExternalSecret in the consumer) is only warranted for wide distribution.
 
 ## Deployed apps
 
@@ -58,12 +57,8 @@ ApplicationSet git generator matches `k8s-apps/*/appset.yaml`). That file also
 carries per-app flags: `namespace`, `serverSideApply`,
 `scaleToZero`. Undeployed charts live in `k8s-apps/archive/`.
 
-New apps pulling from `registry.snow-delta.ts.net` need two things, both easy to
-forget (missing either leaves the app in ImagePullBackOff): their namespace in
-the `registry-pull-secret` ClusterExternalSecret's `spec.namespaces` in
-`k8s-apps/registry/values.yaml` — the registry app distributes its own pull
-secret — and `imagePullSecrets: [{name: registry-pull-secret}]` under
-`app-template.defaultPodOptions` in the app's own values.yaml.
+Images pulled from `registry.snow-delta.ts.net` need no pull secret: the
+registry is anonymous behind its tailscale ingress.
 
 A new app also needs a namespace entry in `k8s-apps/network-policies/values.yaml`.
 That chart renders policies only for the namespaces it lists, so an unlisted app
@@ -107,8 +102,8 @@ shortlinks and click counts, so it gets neither.
 Dashboards are code: builders live in `workbench/grafana-dashboards/` (one
 file per dashboard, registered in `main.go`). Add a builder, run `go run .`
 from that directory, and commit the regenerated JSON in
-`k8s-apps/kube-prometheus-stack/dashboards/` together with the code. That
-app's README has the full workflow.
+`k8s-apps/kube-prometheus-stack/dashboards/` together with the code.
+`workbench/grafana-dashboards/README.md` has the full workflow.
 
 ## Versioning
 
@@ -119,7 +114,7 @@ Never bump image tags in PRs. Tags are bumped by CI on main after merge:
    previous tip and, for each changed app without a tag bump, commits
    `<app>: bump image tag to <n>` on main: `workbench/<app>/build.yaml` plus
    the image tag in the consuming `k8s-apps/<app>/values.yaml`. Sidecar
-   consumers (rangemusique, apachewebdav, gitea-mirror-sync) are updated in
+   consumers (apachewebdav, gitea-mirror-sync) are updated in
    the consuming app's values.yaml — the bump script finds all references.
 3. The bump commit makes the `build-<app>` ArgoCD application run a Kaniko
    build in-cluster, pushing `registry.snow-delta.ts.net/<app>:<tag>` to the
@@ -162,7 +157,7 @@ Always run `staticcheck ./...` after linting. Fix all reported issues.
 
 - Flat `package main` layout — no subpackages, no `internal/` directory.
 - Module path: `github.com/cterence/homelab-gitops/workbench/<app>`.
-- Go version: 1.27.1 (set in `go.mod`).
+- Go version: 1.27 (per-app `go.mod` files vary in minor version).
 - Always use github.com/urfave/cli/v3 and cli-style skill
 - `main()` calls a `run() error` function; on error print to stderr and exit non-zero.
 - Exit codes are part of the interface: `0` success, `1` runtime failure, `2` bad

@@ -48,6 +48,6 @@ Delete the built binary afterwards.
 
 Consumed by `k8s-apps/go-healthcheck` as a Deployment behind the
 `health.terence.cloud` ingress, image `registry.snow-delta.ts.net/go-healthcheck:<tag>`
-matching `build.yaml`. Bump both tags together on code changes. The chart
+matching `build.yaml`. The chart
 generates `config.yaml` from the `urls` and `cnpgClusters` values and mounts
 it at `/app/config.yaml`.
