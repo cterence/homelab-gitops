@@ -55,4 +55,4 @@ Delete the built binary afterwards.
 
 Consumed by `k8s-apps/lastfm-scrobble-deduplicator` as a daily CronJob,
 image `registry.snow-delta.ts.net/lastfm-scrobble-deduplicator:<tag>` matching
-`build.yaml`. Bump both tags together on code changes.
+`build.yaml`.

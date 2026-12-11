@@ -13,7 +13,6 @@ by the maintainer. It is not measured from the repository.
 
 | App | What it does | AI |
 | --- | --- | --- |
-| [`agent-relay`](agent-relay/) | Generic webhook to Mistral-agent relay: each route renders a prompt template and starts a conversation. | 100% |
 | [`apachewebdav`](apachewebdav/) | Apache httpd image with WebDAV enabled, configured entirely through environment variables. | 0% |
 | [`catbox`](catbox/) | Async file transfer between your machines over tailcat, with one always-on stash in the cluster. | 100% |
 | [`cnpg-restore-test`](cnpg-restore-test/) | Daily restore verification of every CNPG cluster from its barman-cloud backups, with integrity checks. | 100% |
@@ -27,7 +26,6 @@ by the maintainer. It is not measured from the repository.
 | [`lastfm-scrobble-deduplicator`](lastfm-scrobble-deduplicator/) | Detects and deletes duplicate Last.fm scrobbles by walking the profile with chromedp. | 10% |
 | [`pg2sqlite`](pg2sqlite/) | Converts a plain-format `pg_dump` artifact into a SQLite database, streaming the rows. | 100% |
 | [`pv-migrate`](pv-migrate/) | Moves data from a Released PersistentVolume to a destination PVC by wrapping upstream pv-migrate. | 100% |
-| [`rangemusique`](rangemusique/) | Arranges music files into `artist/album (year)/artist - album - NN track.ext` from their tags. | 25% |
 | [`slackmoji`](slackmoji/) | Turns a GIF, PNG, JPEG or WebP into a Slack emoji under 128 KB and 128x128 px. | 100% |
 | [`telegram-hub`](telegram-hub/) | The homelab's single Telegram app: an MCP server plus text to speech in one Go binary. | 100% |
 
@@ -49,18 +47,16 @@ rebuild.
 
 ## Consuming an image
 
-The registry is exposed externally at `registry.snow-delta.ts.net` (TLS via
-cert-manager/Letsencrypt, routed through traefik). Reference any built image
-from any app or node:
+The registry is exposed externally at `registry.snow-delta.ts.net` through its
+tailscale ingress. Reference any built image from any app or node:
 
 ```
 registry.snow-delta.ts.net/<image>:<tag>
 ```
 
-Nodes resolve `registry.snow-delta.ts.net` via public DNS and trust the
-Letsencrypt certificate, so no insecure-registry containerd config is needed.
-Kaniko pushes in-cluster via `registry.registry:5000` (the service DNS
-resolves from within the cluster); pulls go through the external TLS ingress.
+Kaniko pushes in-cluster via `registry.registry:5000` over plain HTTP with
+`--insecure`; pulls go through the external tailscale ingress, so no extra
+registry configuration is needed on nodes.
 
 ## Prerequisite: repository must be public
 
@@ -68,13 +64,6 @@ Builds rely on Kaniko performing an anonymous `git` clone of this repository
 (`git://github.com/cterence/homelab-gitops.git`), so the repository must remain
 public. If it is made private, a git credential secret must be mounted into the
 Kaniko Job.
-
-## Prerequisite: insecure registry for pushes
-
-The registry service is plain HTTP. Kaniko pushes with `--insecure` to the
-in-cluster service `registry.registry:5000`. Pulls go through the external
-TLS ingress (`registry.snow-delta.ts.net`), so nodes do not need any insecure
-registry configuration.
 
 ## Managing tags
 

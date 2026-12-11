@@ -153,6 +153,30 @@ func TestUniquePath(t *testing.T) {
 	}
 }
 
+// A wire-controlled FileName must never land outside the inbox.
+func TestUniquePathStaysInDir(t *testing.T) {
+	dir := t.TempDir()
+
+	tests := []struct {
+		name string
+	}{
+		{"../../.config/catbox/identity.json"},
+		{"../escape.txt"},
+		{".."},
+		{"/etc/passwd"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := uniquePath(dir, tt.name)
+
+			if filepath.Dir(got) != dir {
+				t.Fatalf("uniquePath(%q) = %q, want inside %s", tt.name, got, dir)
+			}
+		})
+	}
+}
+
 func TestValidName(t *testing.T) {
 	tests := []struct {
 		name string

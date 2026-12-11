@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strconv"
 
 	flowpb "github.com/cilium/cilium/api/v1/flow"
 )
@@ -78,8 +79,8 @@ func splitCIDR(cidr string) (uint32, int, bool) {
 			return 0, 0, false
 		}
 
-		var bits int
-		if _, err := fmt.Sscanf(cidr[i+1:], "%d", &bits); err != nil || bits < 0 || bits > 32 {
+		bits, err := strconv.Atoi(cidr[i+1:])
+		if err != nil || bits < 0 || bits > 32 {
 			return 0, 0, false
 		}
 
@@ -90,10 +91,14 @@ func splitCIDR(cidr string) (uint32, int, bool) {
 }
 
 func parseIPv4(s string) (uint32, bool) {
-	var a, b, c, d int
+	var (
+		a, b, c, d int
+		tail       rune
+	)
 
-	n, err := fmt.Sscanf(s, "%d.%d.%d.%d", &a, &b, &c, &d)
-	if err != nil || n != 4 || a > 255 || b > 255 || c > 255 || d > 255 {
+	// %c must fail to match; a match means trailing characters remain.
+	n, err := fmt.Sscanf(s, "%d.%d.%d.%d%c", &a, &b, &c, &d, &tail)
+	if err == nil || n != 4 || a > 255 || b > 255 || c > 255 || d > 255 {
 		return 0, false
 	}
 

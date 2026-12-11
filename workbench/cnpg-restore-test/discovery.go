@@ -141,6 +141,13 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 		hasCompleted := false
 
 		for _, b := range backups.Items {
+			backupSpec, _ := b.UnstructuredContent()["spec"].(map[string]any)
+
+			backupCluster, _ := backupSpec["cluster"].(map[string]any)
+			if backupClusterName, _ := backupCluster["name"].(string); backupClusterName != name {
+				continue
+			}
+
 			status, _ := b.UnstructuredContent()["status"].(map[string]any)
 			if phase, _ := status["phase"].(string); phase == "completed" {
 				hasCompleted = true

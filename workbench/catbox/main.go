@@ -22,7 +22,7 @@ import (
 // Baked at build time via -ldflags "-X main.version=…"; "dev" otherwise.
 var version = "dev"
 
-// Never set anymore; buildStamp() renders "unknown".
+// Baked at build time via -X main.buildTime (see Dockerfile); "0" renders "unknown".
 var buildTime = "0"
 
 // buildStamp renders the baked build time; "unknown" when unset.

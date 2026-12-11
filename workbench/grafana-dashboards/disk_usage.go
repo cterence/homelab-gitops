@@ -9,7 +9,6 @@ import (
 	dashboardv2 "github.com/grafana/grafana-foundation-sdk/go/dashboardv2"
 	"github.com/grafana/grafana-foundation-sdk/go/prometheus"
 	"github.com/grafana/grafana-foundation-sdk/go/stat"
-	"github.com/grafana/grafana-foundation-sdk/go/timeseries"
 )
 
 const promDatasource = "prometheus"
@@ -78,31 +77,11 @@ func lastNotNull() *common.ReduceDataOptionsBuilder {
 }
 
 func volumeUsagePanel() *dashboardv2.PanelBuilder {
-	return dashboardv2.NewPanelBuilder().
-		Id(1).
-		Title("Volume usage").
-		Data(dashboardv2.NewQueryGroupBuilder().
-			Target(promTarget("A", "node_disk_usage_bytes", "{{path}}", false)).
-			Transformation(renameByRegex(`\/data\/pvc-[\d\w\-]+_(.+)`))).
-		Visualization(timeseries.NewVisualizationV2Builder().
-			Unit("bytes").
-			ColorScheme(dashboardv2.NewFieldColorBuilder().Mode(dashboardv2.FieldColorModeIdPaletteClassic)).
-			Thresholds(thresholds(thresholdStep("green", 0))).
-			DrawStyle(common.GraphDrawStyleLine).
-			FillOpacity(25).
-			GradientMode(common.GraphGradientModeNone).
-			LineInterpolation(common.LineInterpolationLinear).
-			LineWidth(1).
-			ShowPoints(common.VisibilityModeAuto).
-			Stacking(common.NewStackingConfigBuilder().Mode(common.StackingModeNormal).Group("A")).
-			ThresholdsStyle(common.NewGraphThresholdsStyleConfigBuilder().Mode(common.GraphThresholdsStyleModeDashed)).
-			Legend(common.NewVizLegendOptionsBuilder().
-				DisplayMode(common.LegendDisplayModeList).
-				Placement(common.LegendPlacementBottom).
-				ShowLegend(true)).
-			Tooltip(common.NewVizTooltipOptionsBuilder().
-				Mode(common.TooltipDisplayModeSingle).
-				Sort(common.SortOrderNone)))
+	return timeseriesViz(1, "Volume usage", "bytes",
+		[]dashboardv2.Threshold{thresholdStep("green", 0)}, 25,
+		[]*dashboardv2.TargetBuilder{promTarget("A", "node_disk_usage_bytes", "{{path}}", false)},
+		tsStacked(), tsDashedThresholds(),
+		tsTransform(renameByRegex(`\/data\/pvc-[\d\w\-]+_(.+)`)))
 }
 
 func topUsagePanel() *dashboardv2.PanelBuilder {

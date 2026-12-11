@@ -23,7 +23,8 @@ mcp-telegram and tts9000 apps into one binary that is both:
    TTS playback.
 3. **Speak** — detects the language with whatlang (English/French, picking
    a matching voice: `gb_jane_neutral` / `fr_marie_neutral`) and generates
-   speech with Mistral's TTS API (`voxtral-mini-tts-2603`).
+   speech with Mistral's TTS API (`voxtral-mini-tts-latest` by default,
+   overridable via `MISTRAL_TTS_MODEL`).
 4. **Deliver** — remuxes the MP3 with the ffmpeg CLI so Telegram reports
    the right duration, then sends the audio message.
 
@@ -69,8 +70,9 @@ warnings and each feature fails at call time until its credentials exist.
 - The `/mcp` route only accepts requests whose Host header matches the
   allowlist in `host.go` (DNS-rebinding protection); other hosts get
   `421 Misdirected Request`. The `/health` probe route is exempt.
-- Exposed at `https://mcp.terence.cloud/telegram/mcp` behind basic auth and IP
-  allowlisting, and on Tailscale as `telegram-hub`.
+- Exposed through a traefik ingress at
+  `https://mcp.terence.cloud/telegram/mcp`, behind basic auth and an IP
+  allowlist.
 - The runtime image is alpine-based because ffmpeg must be present.
 - The `generated` cache directory is an emptyDir mounted at
   `/app/generated` (cache is disposable; it regenerates from URLs).

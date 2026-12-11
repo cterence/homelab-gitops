@@ -206,24 +206,3 @@ are ever held in memory.
 SQLite allows a single writer, so there is nothing to parallelise per database;
 converting several dumps concurrently means running several processes.
 
-## Development
-
-```bash
-go test ./...                              # unit tests, no external services
-golangci-lint run --fix ./...
-staticcheck ./...
-
-# fuzzing: the parser, then the whole pipeline
-go test -run '^$' -fuzz '^FuzzParseDump$' -fuzztime 60s
-go test -run '^$' -fuzz '^FuzzConvert$' -fuzztime 60s
-```
-
-`FuzzParseDump` checks that parsing is deterministic and self-consistent;
-`FuzzConvert` checks that no parsed row is lost, miscounted or misplaced on its
-way into SQLite. Inputs that once failed live in `testdata/fuzz/` and replay on
-every `go test`.
-
-Behaviour is checked against real dumps by comparing per-table row counts,
-per-column text lengths and per-column BLOB byte totals with the source
-database, and by running the target application against the converted file.
-

@@ -132,18 +132,15 @@ func (c *client) getRepo(ctx context.Context, owner, name string) (result *repo,
 // migrate creates a new mirror via /repos/migrate.
 func (c *client) migrate(ctx context.Context, m Mirror) (err error) {
 	payload := map[string]any{
-		"clone_addr": m.CloneAddr,
-		"repo_owner": m.Owner,
-		"repo_name":  m.Name,
-		"mirror":     true,
-		"wiki":       m.Wiki,
+		"clone_addr":      m.CloneAddr,
+		"repo_owner":      m.Owner,
+		"repo_name":       m.Name,
+		"mirror":          true,
+		"mirror_interval": m.MirrorInterval,
+		"wiki":            m.Wiki,
 	}
 	if m.Private != nil {
 		payload["private"] = *m.Private
-	}
-
-	if m.MirrorInterval != "" {
-		payload["mirror_interval"] = m.MirrorInterval
 	}
 
 	resp, err := c.do(ctx, http.MethodPost, "/api/v1/repos/migrate", payload)
@@ -204,7 +201,8 @@ func (c *client) ensureOwner(ctx context.Context, owner string) (err error) {
 }
 
 // needsUpdate reports whether an existing mirror's settings drift from the
-// config. Patching an unchanged mirror_interval is not free: Gitea reschedules
+// config. loadConfig always sets MirrorInterval, so it is always enforced.
+// Patching an unchanged mirror_interval is not free: Gitea reschedules
 // the next pull from now, so a cron shorter than the interval would postpone
 // every sync instead of letting it run.
 func needsUpdate(m Mirror, r *repo) bool {
@@ -212,7 +210,7 @@ func needsUpdate(m Mirror, r *repo) bool {
 		return true
 	}
 
-	return m.MirrorInterval != "" && !sameInterval(r.MirrorInterval, m.MirrorInterval)
+	return !sameInterval(r.MirrorInterval, m.MirrorInterval)
 }
 
 // sameInterval compares Gitea's duration form ("8h0m0s") with the config's
@@ -235,13 +233,11 @@ func sameInterval(current, desired string) bool {
 // Private is only sent when the config sets it, so an omitted key can no
 // longer flip a private repo to public.
 func (c *client) updateRepo(ctx context.Context, m Mirror) (err error) {
-	payload := map[string]any{}
+	payload := map[string]any{
+		"mirror_interval": m.MirrorInterval,
+	}
 	if m.Private != nil {
 		payload["private"] = *m.Private
-	}
-
-	if m.MirrorInterval != "" {
-		payload["mirror_interval"] = m.MirrorInterval
 	}
 
 	resp, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/api/v1/repos/%s/%s", m.Owner, m.Name), payload)
@@ -394,6 +390,10 @@ func loadConfig(path string) (*Config, error) {
 		cfg.DefaultMirrorInterval = "8h"
 	}
 
+	if _, err := time.ParseDuration(cfg.DefaultMirrorInterval); err != nil {
+		return nil, fmt.Errorf("invalid defaultMirrorInterval %q: %w", cfg.DefaultMirrorInterval, err)
+	}
+
 	seen := map[string]bool{}
 
 	for i := range cfg.Mirrors {
@@ -428,7 +428,11 @@ func loadConfig(path string) (*Config, error) {
 			}
 		}
 
-		if m.MirrorInterval == "" {
+		if m.MirrorInterval != "" {
+			if _, err := time.ParseDuration(m.MirrorInterval); err != nil {
+				return nil, fmt.Errorf("entry %d: invalid mirror_interval %q: %w", i, m.MirrorInterval, err)
+			}
+		} else {
 			m.MirrorInterval = cfg.DefaultMirrorInterval
 		}
 

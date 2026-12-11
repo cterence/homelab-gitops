@@ -101,3 +101,96 @@ func paletteSize(g *gif.GIF) int {
 
 	return len(g.Image[0].Palette)
 }
+
+// countGIFFrames counts image descriptors by walking the block
+// structure, never decoding pixels, so frame limits bind before
+// DecodeAll allocates one buffer per frame. ok is false when the
+// structure is not understood; the count is then not trusted.
+func countGIFFrames(data []byte) (frames int, ok bool) {
+	// header (6 bytes) + logical screen descriptor (7 bytes)
+	if len(data) < 13 {
+		return 0, false
+	}
+
+	if hdr := data[:6]; string(hdr) != "GIF87a" && string(hdr) != "GIF89a" {
+		return 0, false
+	}
+
+	// packed field of the logical screen descriptor decides the GCT
+	pos := 13
+	if data[10]&0x80 != 0 {
+		pos += 3 << ((data[10] & 0x7) + 1)
+	}
+
+	for {
+		if pos >= len(data) {
+			return 0, false
+		}
+
+		switch data[pos] {
+		case 0x3B: // trailer
+			return frames, true
+		case 0x21: // extension: label, then data sub-blocks
+			pos += 2
+
+			next, ok := skipSubBlocks(data, pos)
+			if !ok {
+				return 0, false
+			}
+
+			pos = next
+		case 0x2C: // image descriptor
+			if pos+10 > len(data) {
+				return 0, false
+			}
+
+			// packed field decides the local color table
+			packed := data[pos+9]
+			pos += 10
+
+			if packed&0x80 != 0 {
+				pos += 3 << ((packed & 0x7) + 1)
+			}
+
+			// LZW minimum code size, then data sub-blocks
+			if pos >= len(data) {
+				return 0, false
+			}
+
+			pos++
+
+			next, ok := skipSubBlocks(data, pos)
+			if !ok {
+				return 0, false
+			}
+
+			pos = next
+			frames++
+		default:
+			return 0, false
+		}
+	}
+}
+
+// skipSubBlocks skips length-prefixed sub-blocks until the zero
+// terminator, returning the position after it.
+func skipSubBlocks(data []byte, pos int) (int, bool) {
+	for {
+		if pos >= len(data) {
+			return 0, false
+		}
+
+		n := int(data[pos])
+		pos++
+
+		if n == 0 {
+			return pos, true
+		}
+
+		if pos+n > len(data) {
+			return 0, false
+		}
+
+		pos += n
+	}
+}

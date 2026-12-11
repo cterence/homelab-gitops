@@ -14,17 +14,17 @@
 - Simple flat directory structure: an [ApplicationSet](argocd-apps/applicationset.yaml) git generator deploys every umbrella Helm chart in [k8s-apps](/k8s-apps/) — an app is deployed by adding an (optionally empty) `appset.yaml` to its chart directory, undeployed by moving the directory to [k8s-apps/archive](/k8s-apps/archive/)
 - Fully automated HTTPS exposition using [cert-manager](https://cert-manager.io/), [external-dns](https://kubernetes-sigs.github.io/external-dns) and [traefik](https://doc.traefik.io/traefik/)
 - Authentication of sensitive apps with [PocketID](https://pocket-id.org/) as a passkey-only OIDC provider
-- WAF using [ModSecurity plugin](https://plugins.traefik.io/plugins/644d9a72ebafd55c9c740848/mx-m-owasp-crs-modsecurity-plugin) and some [hacks](https://github.com/cterence/homelab-gitops/blob/a3fc90f9bab0287c901fd8f3cbab295a695b7658/k8s-apps/traefik/values.yaml#L78)
-- Secrets management with [external-secrets](https://external-secrets.io/latest/), [OpenBao](https://openbao.org/) and [sops](https://github.com/getsops/sops) (check [terraform](/terraform/secrets/) for provisioning method)
+- WAF using [ModSecurity plugin](https://github.com/madebymode/traefik-modsecurity-plugin) and some [hacks](/k8s-apps/traefik/values.yaml)
+- Secrets management with [external-secrets](https://external-secrets.io/latest/) and [sops](https://github.com/getsops/sops) (check [terraform](/terraform/secrets/) for provisioning method)
 - Offsite data backup using [Velero](https://velero.io/) and [Backblaze B2](https://www.backblaze.com/cloud-storage)
 - Easy Backblaze-to-disk backup synchronization with [Kopia](https://kopia.io/)
 - PostgreSQL database management with [CloudNativePG](https://cloudnative-pg.io/)
 - Observability with [Prometheus](https://prometheus.io/), [Grafana](https://grafana.com/), [Loki](https://grafana.com/oss/loki/) and [Opentelemetry Collector](https://opentelemetry.io/docs/collector/)
 - Alerting with [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) and a [Telegram Bot](https://prometheus.io/docs/alerting/latest/configuration/#telegram_config)
-- Thorough HTTP / PostgreSQL status checks with [go-healthcheck](https://github.com/cterence/go-healthcheck) and [Gatus](https://gatus.io/)
+- Thorough HTTP / PostgreSQL status checks with [go-healthcheck](https://github.com/cterence/go-healthcheck)
 - Automated updates with [Renovate](https://docs.renovatebot.com/) ([even linuxserver images!](/renovate.json5))
 - Scale to zero using [Sablier](https://sablierapp.dev)
-- Any app you'd want to host: [Nextcloud](https://nextcloud.com/fr/), [Immich](https://immich.app/), [Paperless-ngx](https://docs.paperless-ngx.com/) and more (see below)
+- Any app you'd want to host: [Immich](https://immich.app/), [Vaultwarden](https://github.com/dani-garcia/vaultwarden), [Paperless-ngx](https://docs.paperless-ngx.com/) and more (see below)
 
 ## Workbench
 

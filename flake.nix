@@ -59,7 +59,6 @@
         "grafana-dashboards"
         "jellystat2jellydash"
         "lastfm-scrobble-deduplicator"
-        "rangemusique"
       ];
 
       # Per-app hooks mirroring the pre-commit setups of the original repos

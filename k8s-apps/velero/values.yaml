@@ -256,7 +256,7 @@ velero:
       paused: false
       template:
         storageLocation: backblaze
-        includedNamespaces:
+        includedNamespaces: &backup-namespaces
           - audiobookshelf
           - changedetection
           - filebrowser-quantum
@@ -297,28 +297,7 @@ velero:
       paused: false
       template:
         storageLocation: garage-backup
-        includedNamespaces:
-          - audiobookshelf
-          - changedetection
-          - filebrowser-quantum
-          - garage
-          - garage-ssd
-          - gitea
-          - jellydash
-          - jellyfin
-          - home-assistant
-          - holyarrs
-          - immich
-          - koito
-          - mosquitto
-          - music
-          - opencloud
-          - paperless-ngx
-          - pocket-id
-          - qbittorrent
-          - vaultwarden
-          - vikunja
-          - zigbee2mqtt
+        includedNamespaces: *backup-namespaces
         includedResources:
           - po
           - pv

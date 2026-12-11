@@ -72,6 +72,10 @@ func newTTSArticleHandler(logger *slog.Logger, b *bot) func(context.Context, *mc
 	return func(ctx context.Context, _ *mcp.CallToolRequest, input ttsArticleInput) (*mcp.CallToolResult, any, error) {
 		logger.Info("tts_article tool called", "url", input.URL)
 
+		if b.api == nil {
+			return nil, nil, errors.New("bot disabled: TELEGRAM_BOT_TOKEN/ALLOWED_USERS unset")
+		}
+
 		if !isValidURL(input.URL) {
 			return nil, nil, fmt.Errorf("url must start with http:// or https://, got %q", input.URL)
 		}

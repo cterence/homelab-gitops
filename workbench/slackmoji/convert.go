@@ -29,9 +29,10 @@ const (
 	// pipeline degrades size (then frames) instead of going lower.
 	colorFloor = 16
 
-	// Input budgets: the GIF screen is four attacker-picked header bytes
-	// and pixel data decompresses, so decode work is bounded before any
-	// allocation. Slack emoji output is 128px; larger input is wasted.
+	// Input budgets: the GIF screen is four header bytes and frames are
+	// counted from the block structure, so decode work is bounded
+	// before any allocation. Slack emoji output is 128px; larger input
+	// is wasted.
 	maxInputSide    = 4096
 	maxInputPixels  = 4 << 20
 	maxInputFrames  = 1000
@@ -195,9 +196,13 @@ func Convert(ctx context.Context, data []byte, opts Options) ([]byte, *Report, e
 }
 
 func convertGIF(ctx context.Context, data []byte, opts Options, ct string) ([]byte, *Report, error) {
+	// count frames from the block structure first: DecodeAll allocates
+	// one buffer per frame, so the limits must bind before it runs
 	if cfg, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil {
-		if err := checkDims(cfg.Width, cfg.Height); err != nil {
-			return nil, nil, err
+		if frames, ok := countGIFFrames(data); ok {
+			if err := checkInput(cfg.Width, cfg.Height, frames); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 

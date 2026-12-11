@@ -82,6 +82,21 @@ func TestValidateConfig(t *testing.T) {
 			},
 			wantErr: "duplicate path",
 		},
+		{
+			name: "socket name collision",
+			devices: []Device{
+				{Resource: "homelab.io/render", Path: "/dev/dri/renderD128"},
+				{Resource: "homelab-io/render", Path: "/dev/ttyACM0"},
+			},
+			wantErr: "duplicate socket name",
+		},
+		{
+			name: "uppercase domain",
+			devices: []Device{
+				{Resource: "Homelab.io/render", Path: "/dev/dri/renderD128"},
+			},
+			wantErr: `resource "Homelab.io/render"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

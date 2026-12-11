@@ -4,6 +4,7 @@ package main
 // atomically, swept by TTL, capped by total bytes.
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -429,11 +430,7 @@ func (s *spool) items() ([]spoolMeta, error) {
 		metas = append(metas, m)
 	}
 	// Order by deposit time so pulls are deterministic.
-	for i := 1; i < len(metas); i++ {
-		for j := i; j > 0 && metas[j].At < metas[j-1].At; j-- {
-			metas[j], metas[j-1] = metas[j-1], metas[j]
-		}
-	}
+	slices.SortStableFunc(metas, func(a, b spoolMeta) int { return cmp.Compare(a.At, b.At) })
 
 	return metas, nil
 }

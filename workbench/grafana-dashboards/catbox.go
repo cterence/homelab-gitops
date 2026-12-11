@@ -9,43 +9,11 @@ import (
 	"github.com/grafana/grafana-foundation-sdk/go/cog"
 	"github.com/grafana/grafana-foundation-sdk/go/common"
 	dashboardv2 "github.com/grafana/grafana-foundation-sdk/go/dashboardv2"
-	"github.com/grafana/grafana-foundation-sdk/go/timeseries"
 )
 
 // spoolCapBytes is the stash's --max default (100G): the spool chart's
 // red dashed line.
 const spoolCapBytes = 107374182400
-
-func linePanel(id float64, title, unit, expr, legend string, steps []dashboardv2.Threshold, thresholdStyle *common.GraphThresholdsStyleConfigBuilder) *dashboardv2.PanelBuilder {
-	viz := timeseries.NewVisualizationV2Builder().
-		Unit(unit).
-		ColorScheme(dashboardv2.NewFieldColorBuilder().Mode(dashboardv2.FieldColorModeIdPaletteClassic)).
-		Thresholds(thresholds(steps...)).
-		DrawStyle(common.GraphDrawStyleLine).
-		FillOpacity(10).
-		GradientMode(common.GraphGradientModeNone).
-		LineInterpolation(common.LineInterpolationLinear).
-		LineWidth(1).
-		ShowPoints(common.VisibilityModeAuto).
-		Legend(common.NewVizLegendOptionsBuilder().
-			DisplayMode(common.LegendDisplayModeList).
-			Placement(common.LegendPlacementBottom).
-			ShowLegend(true)).
-		Tooltip(common.NewVizTooltipOptionsBuilder().
-			Mode(common.TooltipDisplayModeSingle).
-			Sort(common.SortOrderNone))
-
-	if thresholdStyle != nil {
-		viz = viz.ThresholdsStyle(thresholdStyle)
-	}
-
-	return dashboardv2.NewPanelBuilder().
-		Id(id).
-		Title(title).
-		Data(dashboardv2.NewQueryGroupBuilder().
-			Target(promTarget("A", expr, legend, false))).
-		Visualization(viz)
-}
 
 func catbox() *dashboardv2.DashboardBuilder {
 	return dashboardv2.NewDashboardBuilder("Catbox").
@@ -63,11 +31,13 @@ func catbox() *dashboardv2.DashboardBuilder {
 			"parked", "short", common.BigValueGraphModeNone, []dashboardv2.Threshold{thresholdStep("green", 0)})).
 		Panel("panel-3", statPanel(3, "Mesh members", "max(catbox_members)",
 			"members", "short", common.BigValueGraphModeNone, []dashboardv2.Threshold{thresholdStep("green", 0)})).
-		Panel("panel-4", linePanel(4, "Spool bytes", "bytes", "max(catbox_spool_bytes)", "spool bytes",
-			[]dashboardv2.Threshold{thresholdStep("green", 0), thresholdStep("dark-red", spoolCapBytes)},
-			common.NewGraphThresholdsStyleConfigBuilder().Mode(common.GraphThresholdsStyleModeDashed))).
-		Panel("panel-5", linePanel(5, "Parked deliveries over time", "short", "max(catbox_spool_items)", "parked",
-			[]dashboardv2.Threshold{thresholdStep("green", 0)}, nil)).
+		Panel("panel-4", timeseriesViz(4, "Spool bytes", "bytes",
+			[]dashboardv2.Threshold{thresholdStep("green", 0), thresholdStep("dark-red", spoolCapBytes)}, 10,
+			[]*dashboardv2.TargetBuilder{promTarget("A", "max(catbox_spool_bytes)", "spool bytes", false)},
+			tsDashedThresholds())).
+		Panel("panel-5", timeseriesViz(5, "Parked deliveries over time", "short",
+			[]dashboardv2.Threshold{thresholdStep("green", 0)}, 10,
+			[]*dashboardv2.TargetBuilder{promTarget("A", "max(catbox_spool_items)", "parked", false)})).
 		RowsLayout(dashboardv2.NewRowsBuilder().
 			Row(dashboardv2.NewRowBuilder().
 				Title("Spool").

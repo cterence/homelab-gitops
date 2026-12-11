@@ -43,7 +43,9 @@ devices:
     path: /dev/ttyACM0
 ```
 
-- `resource`: extended resource name, must be `<domain>/<name>`.
+- `resource`: extended resource name, must be `<domain>/<name>` with a
+  lowercase domain (kubelet requires DNS-1123; uppercase registers never
+  succeed).
 - `path`: absolute host path of the device node, injected into consumer
   containers as-is. Plugins register only what the config lists; a path that is
   missing on a node yields `Unhealthy` slots rather than an error.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -92,6 +93,105 @@ func TestFlowPair(t *testing.T) {
 
 			if got != tt.want {
 				t.Errorf("pair = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplitCIDR(t *testing.T) {
+	tests := []struct {
+		name string
+		cidr string
+		base uint32
+		bits int
+		ok   bool
+	}{
+		{"default pod cidr", "10.244.0.0/16", 0x0af40000, 16, true},
+		{"default node cidr", "192.168.1.0/24", 0xc0a80100, 24, true},
+		{"all bits", "10.244.0.0/32", 0x0af40000, 32, true},
+		{"no bits", "0.0.0.0/0", 0, 0, true},
+		{"host bits set in base are kept", "10.244.1.1/16", 0x0af40101, 16, true},
+		{"backslash typo", `10.244.0.0\16`, 0, 0, false},
+		{"no slash", "10.244.0.0", 0, 0, false},
+		{"bits over 32", "10.244.0.0/33", 0, 0, false},
+		{"negative bits", "10.244.0.0/-1", 0, 0, false},
+		{"junk bits tail", "10.244.0.0/16x", 0, 0, false},
+		{"junk address tail", "1.2.3.4.5/16", 0, 0, false},
+		{"empty", "", 0, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, bits, ok := splitCIDR(tt.cidr)
+			if base != tt.base || bits != tt.bits || ok != tt.ok {
+				t.Errorf("splitCIDR(%q) = %#x, %d, %v, want %#x, %d, %v", tt.cidr, base, bits, ok, tt.base, tt.bits, tt.ok)
+			}
+		})
+	}
+}
+
+func TestParseIPv4(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want uint32
+		ok   bool
+	}{
+		{"plain address", "1.2.3.4", 0x01020304, true},
+		{"pod cidr base", "10.244.0.0", 0x0af40000, true},
+		{"junk tail", "1.2.3.4.5", 0, false},
+		{"trailing dot", "1.2.3.4.", 0, false},
+		{"trailing letter", "1.2.3.4x", 0, false},
+		{"octet over 255", "256.1.1.1", 0, false},
+		{"too few octets", "1.2.3", 0, false},
+		{"empty", "", 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseIPv4(tt.in)
+			if got != tt.want || ok != tt.ok {
+				t.Errorf("parseIPv4(%q) = %#x, %v, want %#x, %v", tt.in, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestMask(t *testing.T) {
+	tests := []struct {
+		bits int
+		want uint32
+	}{
+		{0, 0},
+		{16, 0xffff0000},
+		{32, 0xffffffff},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("bits/%d", tt.bits), func(t *testing.T) {
+			if got := mask(tt.bits); got != tt.want {
+				t.Errorf("mask(%d) = %#x, want %#x", tt.bits, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestServicePort(t *testing.T) {
+	tests := []struct {
+		name string
+		port uint32
+		want uint32
+	}{
+		{"service port kept", 5751, 5751},
+		{"last service port", 32767, 32767},
+		{"first ephemeral port", 32768, 0},
+		{"high ephemeral port", 65535, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := servicePort(tt.port); got != tt.want {
+				t.Errorf("servicePort(%d) = %d, want %d", tt.port, got, tt.want)
 			}
 		})
 	}

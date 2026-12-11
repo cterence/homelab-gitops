@@ -6,7 +6,6 @@ import (
 	"github.com/grafana/grafana-foundation-sdk/go/common"
 	dashboardv2 "github.com/grafana/grafana-foundation-sdk/go/dashboardv2"
 	"github.com/grafana/grafana-foundation-sdk/go/stat"
-	"github.com/grafana/grafana-foundation-sdk/go/timeseries"
 )
 
 // statGrid lays out small stat panels: 6 columns at short height so the
@@ -46,33 +45,10 @@ func versionPanel() *dashboardv2.PanelBuilder {
 			WideLayout(true))
 }
 
+// ratePanel shows one or more 5m-rate queries as ops-per-second lines.
 func ratePanel(id float64, title string, targets ...*dashboardv2.TargetBuilder) *dashboardv2.PanelBuilder {
-	group := dashboardv2.NewQueryGroupBuilder()
-	for _, t := range targets {
-		group = group.Target(t)
-	}
-
-	return dashboardv2.NewPanelBuilder().
-		Id(id).
-		Title(title).
-		Data(group).
-		Visualization(timeseries.NewVisualizationV2Builder().
-			Unit("ops").
-			ColorScheme(dashboardv2.NewFieldColorBuilder().Mode(dashboardv2.FieldColorModeIdPaletteClassic)).
-			Thresholds(thresholds(thresholdStep("green", 0))).
-			DrawStyle(common.GraphDrawStyleLine).
-			FillOpacity(25).
-			GradientMode(common.GraphGradientModeNone).
-			LineInterpolation(common.LineInterpolationLinear).
-			LineWidth(1).
-			ShowPoints(common.VisibilityModeAuto).
-			Legend(common.NewVizLegendOptionsBuilder().
-				DisplayMode(common.LegendDisplayModeList).
-				Placement(common.LegendPlacementBottom).
-				ShowLegend(true)).
-			Tooltip(common.NewVizTooltipOptionsBuilder().
-				Mode(common.TooltipDisplayModeSingle).
-				Sort(common.SortOrderNone)))
+	return timeseriesViz(id, title, "ops",
+		[]dashboardv2.Threshold{thresholdStep("green", 0)}, 25, targets)
 }
 
 func gaugePanel(id float64, title, expr, legend, unit string, max float64, steps []dashboardv2.Threshold) *dashboardv2.PanelBuilder {
