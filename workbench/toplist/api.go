@@ -642,13 +642,22 @@ func (s *server) handleUndo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.UndoLast(r.Context(), id); err != nil {
+	left, right, err := s.store.UndoLast(r.Context(), id)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusConflict, "nothing to undo")
+
+		return
+	}
+
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "undoing match")
 
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"left": songOut(left), "right": songOut(right),
+	})
 }
 
 func (s *server) handleFinish(w http.ResponseWriter, r *http.Request) {

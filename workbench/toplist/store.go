@@ -443,38 +443,40 @@ func (s *Store) txList(ctx context.Context, tx *sql.Tx, listID int64) (*List, er
 }
 
 // UndoLast drops the most recent match and replays the rest from scratch.
-func (s *Store) UndoLast(ctx context.Context, listID int64) error {
+// It returns the dropped match's songs so the UI can show that pair again.
+func (s *Store) UndoLast(ctx context.Context, listID int64) (Song, Song, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return Song{}, Song{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var lastID int64
+	var lastID, lastLeft, lastRight int64
 
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM matches WHERE list_id = ? ORDER BY id DESC LIMIT 1`, listID).Scan(&lastID)
+		`SELECT id, left_id, right_id FROM matches WHERE list_id = ? ORDER BY id DESC LIMIT 1`,
+		listID).Scan(&lastID, &lastLeft, &lastRight)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return Song{}, Song{}, ErrNotFound
 	}
 
 	if err != nil {
-		return err
+		return Song{}, Song{}, err
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM matches WHERE id = ?`, lastID); err != nil {
-		return err
+		return Song{}, Song{}, err
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE songs SET rating = 1500, matches = 0 WHERE list_id = ?`, listID); err != nil {
-		return err
+		return Song{}, Song{}, err
 	}
 
 	rows, err := tx.QueryContext(ctx,
 		`SELECT left_id, right_id, winner FROM matches WHERE list_id = ? ORDER BY id`, listID)
 	if err != nil {
-		return err
+		return Song{}, Song{}, err
 	}
 
 	type result struct{ left, right, winner int64 }
@@ -486,7 +488,7 @@ func (s *Store) UndoLast(ctx context.Context, listID int64) error {
 		if err := rows.Scan(&r.left, &r.right, &r.winner); err != nil {
 			_ = rows.Close()
 
-			return err
+			return Song{}, Song{}, err
 		}
 
 		replay = append(replay, r)
@@ -495,7 +497,7 @@ func (s *Store) UndoLast(ctx context.Context, listID int64) error {
 	_ = rows.Close()
 
 	if err := rows.Err(); err != nil {
-		return err
+		return Song{}, Song{}, err
 	}
 
 	byID := map[int64]*Song{}
@@ -518,17 +520,27 @@ func (s *Store) UndoLast(ctx context.Context, listID int64) error {
 	for _, g := range byID {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE songs SET rating = ?, matches = ? WHERE id = ?`, g.Rating, g.Matches, g.ID); err != nil {
-			return err
+			return Song{}, Song{}, err
 		}
 	}
 
-	_, err = tx.ExecContext(ctx,
-		`UPDATE lists SET status = 'active', stable_streak = 0, last_top = '' WHERE id = ?`, listID)
-	if err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE lists SET status = 'active', stable_streak = 0, last_top = '' WHERE id = ?`,
+		listID); err != nil {
+		return Song{}, Song{}, err
 	}
 
-	return tx.Commit()
+	droppedLeft, err := s.txSong(ctx, tx, lastLeft)
+	if err != nil {
+		return Song{}, Song{}, err
+	}
+
+	droppedRight, err := s.txSong(ctx, tx, lastRight)
+	if err != nil {
+		return Song{}, Song{}, err
+	}
+
+	return droppedLeft, droppedRight, tx.Commit()
 }
 
 func (s *Store) Close() error {

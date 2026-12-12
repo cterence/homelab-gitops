@@ -175,8 +175,9 @@ func TestAPIRankingFlow(t *testing.T) {
 		t.Fatalf("ranking should be numbered: %s", body)
 	}
 
-	if code, _ := do(t, c, "POST", ts.URL+"/api/lists/1/undo", ""); code != 204 {
-		t.Fatal("undo")
+	code, body = do(t, c, "POST", ts.URL+"/api/lists/1/undo", "")
+	if code != 200 || !strings.Contains(body, `"left"`) || !strings.Contains(body, `"right"`) {
+		t.Fatalf("undo should return the dropped pair: %d %s", code, body)
 	}
 
 	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/export.csv", "")

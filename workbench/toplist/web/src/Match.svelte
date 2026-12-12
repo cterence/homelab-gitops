@@ -133,10 +133,18 @@
     if (busy) return
     busy = true
     try {
-      await api(`/api/lists/${list.id}/undo`, { method: 'POST' })
+      // the server returns the dropped pair so the same match shows again
+      const res = await api(`/api/lists/${list.id}/undo`, { method: 'POST' })
       matches = Math.max(0, matches - 1)
       streak = 0
-      await loadMatch()
+      pauseAll()
+      if (res?.left?.id && res?.right?.id) {
+        left = { ...res.left, src: srcFor(res.left) }
+        right = { ...res.right, src: srcFor(res.right) }
+        hintSide = null
+      } else {
+        await loadMatch()
+      }
     } catch (e) {
       err = e.message
     }
@@ -153,8 +161,12 @@
   function onKey(e) {
     if (e.target.tagName === 'INPUT') return
     switch (e.key) {
-      case 'ArrowLeft': choose('left'); break
-      case 'ArrowRight': choose('right'); break
+      case 'ArrowLeft':
+        tapSide('left')
+        break
+      case 'ArrowRight':
+        tapSide('right')
+        break
       case 's': case 'S': skip(); break
       case 't': case 'T': choose('tie'); break
       case 'u': case 'U': undo(); break
@@ -162,23 +174,9 @@
     }
   }
 
-  // touch: horizontal swipe picks the winner, swipe down skips
-  let touch = null
-  function onTouchStart(e) {
-    const t = e.changedTouches[0]
-    touch = { x: t.clientX, y: t.clientY }
-  }
-  function onTouchEnd(e) {
-    if (!touch) return
-    const t = e.changedTouches[0]
-    const dx = t.clientX - touch.x
-    const dy = t.clientY - touch.y
-    touch = null
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
-      choose(dx < 0 ? 'left' : 'right')
-    } else if (dy > 60 && Math.abs(dy) > Math.abs(dx)) {
-      skip()
-    }
+  // tap (or arrow) plays a side; tapping the playing side chooses the winner
+  function tapSide(side) {
+    playing === side ? choose(side) : playSide(side)
   }
 </script>
 
@@ -194,11 +192,8 @@
     </span>
   </header>
 
-  <main
-    on:touchstart={onTouchStart}
-    on:touchend={onTouchEnd}
-  >
-    <button class="half" class.dim={playing === 'right'} on:click={() => playSide('left')} aria-label={left ? `Play ${left.title}` : 'Play left song'}>
+  <main>
+    <button class="half" class.dim={playing === 'right'} on:click={() => tapSide('left')} aria-label={left ? `Play ${left.title}` : 'Play left song'}>
       {#if left}
         <img src={left.art} alt={left.album} />
         <div class="meta">
@@ -211,7 +206,7 @@
         </div>
       {/if}
     </button>
-    <button class="half" class.dim={playing === 'left'} on:click={() => playSide('right')} aria-label={right ? `Play ${right.title}` : 'Play right song'}>
+    <button class="half" class.dim={playing === 'left'} on:click={() => tapSide('right')} aria-label={right ? `Play ${right.title}` : 'Play right song'}>
       {#if right}
         <img src={right.art} alt={right.album} />
         <div class="meta">
@@ -230,7 +225,7 @@
   <audio bind:this={rightEl} src={right?.src} preload="none" on:loadedmetadata={(e) => seekToStart(e, right)} />
 
   <footer>
-    <p class="muted hint">tap to play · swipe or ←/→ to pick the winner · ↓ or S skip · T tie · U undo</p>
+    <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ work the same · S skip · T tie · U undo</p>
     <p class="error">{err}</p>
   </footer>
 </div>
