@@ -14,6 +14,27 @@
   let err = ''
   let msg = ''
 
+  // two-step inline confirmations instead of native dialogs
+  let armedPull = false
+  let armedFinish = false
+  let armTimer = null
+
+  function arm(which, fn) {
+    clearTimeout(armTimer)
+    if (which === 'pull' ? !armedPull : !armedFinish) {
+      armedPull = which === 'pull'
+      armedFinish = which === 'finish'
+      armTimer = setTimeout(() => {
+        armedPull = armedFinish = false
+      }, 4000)
+
+      return
+    }
+
+    armedPull = armedFinish = false
+    fn()
+  }
+
   onMount(refresh)
 
   async function refresh() {
@@ -30,7 +51,6 @@
 
   async function pull() {
     err = msg = ''
-    if (songs.length > 0 && !confirm(`Replace the pool of ${songs.length} songs? A ranking in progress resets.`)) return
     busy = true
     try {
       const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
@@ -71,7 +91,6 @@
   }
 
   async function finish() {
-    if (!confirm('Lock this list as finished?')) return
     await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
     await refresh()
   }
@@ -100,8 +119,12 @@
       <div class="row between">
         <h2>Candidate pool</h2>
         <div class="row">
-          <button class="btn" disabled={busy} on:click={pull}>{busy ? 'Pulling…' : 'Pull top played'}</button>
-          <button class="btn" on:click={finish}>Finish now</button>
+          <button class="btn" class:danger={armedPull} disabled={busy} on:click={() => arm('pull', pull)}>
+            {busy ? 'Pulling…' : armedPull ? 'Replace pool?' : 'Pull top played'}
+          </button>
+          <button class="btn" class:danger={armedFinish} on:click={() => arm('finish', finish)}>
+            {armedFinish ? 'Lock it in?' : 'Finish now'}
+          </button>
           {#if list.status === 'active'}
             <button class="btn primary" on:click={rank}>Rank</button>
           {:else if songs.length >= 2}

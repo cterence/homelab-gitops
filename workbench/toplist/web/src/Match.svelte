@@ -231,11 +231,24 @@
     busy = false
   }
 
-  async function finishNow() {
-    if (!confirm('Lock this list as finished?')) return
-    await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
-    pauseAll()
-    dispatch('finished')
+  let armedFinish = false
+  let armTimer = null
+
+  function finishNow() {
+    if (!armedFinish) {
+      armedFinish = true
+      clearTimeout(armTimer)
+      armTimer = setTimeout(() => (armedFinish = false), 4000)
+
+      return
+    }
+
+    clearTimeout(armTimer)
+    armedFinish = false
+    api(`/api/lists/${list.id}/finish`, { method: 'POST' }).then(() => {
+      pauseAll()
+      dispatch('finished')
+    })
   }
 
   // space pauses the playing side, resumes it, or plays the suggested side
@@ -293,7 +306,7 @@
       <button class="btn small" on:click={undo} title="Undo last match (U)">Undo</button>
       <button class="btn small" on:click={() => choose('tie')} title="Tie (T)">Tie</button>
       <button class="btn small" on:click={skip} title="Skip (S)">Skip</button>
-      <button class="btn small" on:click={finishNow}>Finish</button>
+      <button class="btn small" class:danger={armedFinish} on:click={finishNow}>{armedFinish ? 'Lock it in?' : 'Finish'}</button>
     </span>
   </header>
 

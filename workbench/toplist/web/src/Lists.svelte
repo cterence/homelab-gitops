@@ -31,8 +31,22 @@
     }
   }
 
+  // two-step inline confirmation instead of a native dialog
+  let confirmingId = null
+  let confirmTimer = null
+
   async function remove(l) {
-    if (!confirm(`Delete "${l.name}" and its ${l.matches} recorded matches? This cannot be undone.`)) return
+    if (confirmingId !== l.id) {
+      confirmingId = l.id
+      clearTimeout(confirmTimer)
+      confirmTimer = setTimeout(() => (confirmingId = null), 4000)
+
+      return
+    }
+
+    clearTimeout(confirmTimer)
+    confirmingId = null
+
     try {
       await api(`/api/lists/${l.id}`, { method: 'DELETE' })
       await refresh()
@@ -94,7 +108,9 @@
             {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
           </span>
         </button>
-        <button class="btn danger del" title="Delete list" on:click={() => remove(l)}>✕</button>
+        <button class="btn danger del" title="Delete list" on:click={() => remove(l)}>
+          {confirmingId === l.id ? 'Delete?' : '✕'}
+        </button>
       </div>
     {:else}
       <p class="muted">No lists yet. Create one, pull your most-played songs, and start ranking.</p>
@@ -141,8 +157,13 @@
     right: 10px;
     padding: 4px 10px;
     font-size: 13px;
-    opacity: 0.35;
-    transition: opacity 0.15s ease;
+    opacity: 0.6;
+    /* the button must not move: no lift on hover, no layout shift */
+    transform: none;
+  }
+  .del:hover {
+    transform: none;
+    opacity: 1;
   }
   .rowcard:hover .del,
   .del:focus-visible {
