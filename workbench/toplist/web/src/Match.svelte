@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Check, Equal, SkipForward, Undo2, X } from 'lucide-svelte'
+  import { Equal, Pause, Play, SkipForward, Undo2, X } from 'lucide-svelte'
   import { api } from './api.js'
   import { trackLabel } from './labels.js'
 
@@ -401,29 +401,6 @@
     busy = false
   }
 
-  let armedFinish = false
-  let armTimer = null
-
-  async function finishNow() {
-    if (!armedFinish) {
-      armedFinish = true
-      clearTimeout(armTimer)
-      armTimer = setTimeout(() => (armedFinish = false), 4000)
-
-      return
-    }
-
-    clearTimeout(armTimer)
-    armedFinish = false
-    try {
-      await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
-      pauseAll()
-      dispatch('finished')
-    } catch (e) {
-      err = e.message
-    }
-  }
-
   // space pauses the playing side, resumes it, or plays the suggested side
   function togglePause() {
     const el = playingEl()
@@ -476,24 +453,10 @@
 
 <div class="match">
   <header>
-    <button class="muted" on:click={() => { pauseAll(); dispatch('exit') }} title="Exit (Esc)" aria-label="Exit">
+    <button class="muted exit" on:click={() => { pauseAll(); dispatch('exit') }} title="Exit (Esc)" aria-label="Exit">
       <X size={24} />
     </button>
-    <span class="muted">{list.name} · match {matches + 1}{#if list.status === 'active'}{' '}· stable {streak}/{list.stable_limit}{/if}</span>
-    <span class="controls">
-      <button class="btn small" on:click={undo} title="Undo last match (U)" aria-label="Undo">
-        <Undo2 size={24} />
-      </button>
-      <button class="btn small" on:click={() => choose('tie')} title="Tie (T)" aria-label="Tie">
-        <Equal size={24} />
-      </button>
-      <button class="btn small" on:click={skip} title="Skip (S)" aria-label="Skip">
-        <SkipForward size={24} />
-      </button>
-      <button class="btn small" class:danger={armedFinish} class:pulse={armedFinish} on:click={finishNow} title={armedFinish ? 'Lock it in' : 'Finish'} aria-label="Finish">
-        <Check size={24} />
-      </button>
-    </span>
+    <span class="muted counter">{list.name} · match {matches + 1}{#if list.status === 'active'}{' '}· stable {streak}/{list.stable_limit}{/if}</span>
   </header>
 
   <main class:swapping>
@@ -569,6 +532,21 @@
   {/each}
 
   <footer>
+    <!-- the action bar sits at the bottom: thumb reach on a phone -->
+    <div class="controls">
+      <button class="btn" on:click={togglePause} title="Pause or resume (space)" aria-label={pausedNow ? 'Play' : 'Pause'}>
+        {#if pausedNow}<Play size={24} />{:else}<Pause size={24} />{/if}
+      </button>
+      <button class="btn" on:click={undo} title="Undo last match (U)" aria-label="Undo">
+        <Undo2 size={24} />
+      </button>
+      <button class="btn" on:click={skip} title="Skip (S)" aria-label="Skip">
+        <SkipForward size={24} />
+      </button>
+      <button class="btn" on:click={() => choose('tie')} title="Tie (T)" aria-label="Tie">
+        <Equal size={24} />
+      </button>
+    </div>
     <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
     <p class="error" role="alert">{err}</p>
   </footer>
@@ -581,8 +559,7 @@
     flex-direction: column;
   }
   header {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    display: flex;
     align-items: center;
     gap: 8px;
     padding: 10px 16px;
@@ -591,37 +568,34 @@
   header button {
     width: 44px;
     height: 44px;
+    flex-shrink: 0;
     padding: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
-  header > button {
-    justify-self: start;
+  .counter {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
+  /* the action bar sits at the bottom, where a thumb reaches it */
   .controls {
     display: flex;
     gap: 8px;
-    justify-self: end;
+    justify-content: center;
+    padding: 4px 0 10px;
   }
-  /* square icon targets: .btn and .small padding would push the glyph off centre */
+  /* square icon targets: .btn padding would push the glyph off centre */
   .controls .btn {
-    width: 44px;
-    height: 44px;
+    width: 52px;
+    height: 52px;
     padding: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-  }
-  .small {
-    font-size: 13px;
-  }
-  /* the armed state must survive prefers-reduced-motion, so it also recolors */
-  .btn.pulse {
-    background: var(--accent);
-    color: #1a1407;
-    border-color: transparent;
-    animation: pulse 1.6s ease-in-out infinite;
   }
   main {
     flex: 1;
@@ -711,20 +685,23 @@
     flex-direction: column;
     min-width: 0;
   }
-  .names strong {
+  /* both lines ellipsize: a long artist must not be clipped by the half */
+  .names strong,
+  .names span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 17px;
+  }
+  .names strong {
+    font-size: clamp(13px, 3.6vw, 17px);
+  }
+  .names span {
+    font-size: clamp(11px, 3vw, 14px);
   }
   .trk {
     color: #cfd4da;
     font-variant-numeric: tabular-nums;
     margin-right: 6px;
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.4; }
   }
   .string {
     position: absolute;
@@ -775,12 +752,31 @@
   audio {
     display: none;
   }
-  @media (max-width: 640px) {
-    main {
-      flex-direction: column;
+  /* no media query flips the split: a thumb reaches both sides left/right,
+     and a vertical divide leaves the covers big enough */
+  .half:first-child {
+    border-right: 2px solid var(--bg);
+  }
+  .hint {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  /* the keyboard legend is dead weight on a touch screen */
+  @media (hover: none), (pointer: coarse), (max-width: 640px) {
+    .hint {
+      display: none;
     }
-    .half:first-child {
-      border-bottom: 2px solid var(--bg);
+    footer {
+      padding: 0 12px 8px;
+    }
+  }
+  @media (max-width: 640px) {
+    .meta {
+      padding: 32px 12px 12px;
+    }
+    .controls .btn {
+      width: 46px;
+      height: 46px;
     }
   }
 </style>

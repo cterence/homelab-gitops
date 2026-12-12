@@ -772,7 +772,7 @@
     flex: 1;
     min-width: 0;
   }
-  .titles span:first-child {
+  .titles span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -918,11 +918,14 @@
     flex-direction: column;
     min-width: 0;
   }
-  .side .names strong {
+  .side .names strong,
+  .side .names span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 17px;
+  }
+  .side .names strong {
+    font-size: clamp(14px, 4vw, 17px);
   }
   .pcontrols {
     position: absolute;
