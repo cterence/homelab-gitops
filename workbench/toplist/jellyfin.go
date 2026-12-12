@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 )
 
-const jfAuthHeader = `MediaBrowser Client="Toplist", Device="Toplist", DeviceId="toplist", Version="1.0"`
+// jfAuthHeaderBody is the auth params without the "MediaBrowser " scheme;
+// Jellyfin 10.11 wants them in the Authorization header, older servers in
+// X-Emby-Authorization, so both are sent.
+const jfAuthHeaderBody = `Client="Toplist", Device="Toplist", DeviceId="toplist", Version="1.0"`
 
 type jfItem struct {
 	ID             string            `json:"Id"`
@@ -75,7 +79,10 @@ func (j *jfClient) login(ctx context.Context, base, username, password string) (
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Emby-Authorization", jfAuthHeader)
+	// Jellyfin 10.11 reads the session's App from the Authorization header
+	// only; X-Emby-Authorization keeps older servers working.
+	req.Header.Set("Authorization", "MediaBrowser "+jfAuthHeaderBody)
+	req.Header.Set("X-Emby-Authorization", jfAuthHeaderBody)
 
 	resp, err := j.hc.Do(req)
 	if err != nil {
@@ -83,7 +90,19 @@ func (j *jfClient) login(ctx context.Context, base, username, password string) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return "", "", "", err
+	}
+
 	if resp.StatusCode != http.StatusOK {
+		var problem struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(raw, &problem); err == nil && problem.Message != "" {
+			return "", "", "", errors.New(problem.Message)
+		}
+
 		return "", "", "", fmt.Errorf("jellyfin returned %s", resp.Status)
 	}
 
@@ -94,7 +113,7 @@ func (j *jfClient) login(ctx context.Context, base, username, password string) (
 			Name string `json:"Name"`
 		} `json:"User"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", "", "", err
 	}
 
@@ -116,7 +135,9 @@ func (j *jfClient) get(ctx context.Context, path string, q url.Values, out any) 
 		return err
 	}
 
-	req.Header.Set("X-Emby-Authorization", jfAuthHeader+`, Token="`+j.token+`"`)
+	auth := `MediaBrowser Token="` + j.token + `", ` + jfAuthHeaderBody
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("X-Emby-Authorization", auth)
 
 	resp, err := j.hc.Do(req)
 	if err != nil {
