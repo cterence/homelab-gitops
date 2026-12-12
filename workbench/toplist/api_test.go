@@ -156,6 +156,14 @@ func TestAPIRankingFlow(t *testing.T) {
 		var res struct {
 			Matches int  `json:"matches"`
 			Done    bool `json:"done"`
+			Next    struct {
+				Left struct {
+					ID int64 `json:"id"`
+				} `json:"left"`
+				Right struct {
+					ID int64 `json:"id"`
+				} `json:"right"`
+			} `json:"next"`
 		}
 		if err := json.Unmarshal([]byte(body), &res); err != nil {
 			t.Fatal(err)
@@ -163,6 +171,15 @@ func TestAPIRankingFlow(t *testing.T) {
 
 		if res.Matches != 1 || res.Done {
 			t.Fatalf("match should be recorded once: %+v", res)
+		}
+
+		if res.Next.Left.ID == 0 || res.Next.Right.ID == 0 {
+			t.Fatalf("recorded match should peek the next pair: %s", body)
+		}
+
+		played := map[int64]bool{m.Left.ID: true, m.Right.ID: true}
+		if played[res.Next.Left.ID] && played[res.Next.Right.ID] {
+			t.Fatalf("peek should not repeat the played pair: %s", body)
 		}
 	}
 

@@ -621,9 +621,20 @@ func (s *server) handleRecordMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"matches": l.MatchCount, "stable_streak": l.StableStreak, "done": l.Status == "done",
-	})
+	}
+
+	// peek the next pair so the client can prefetch it while the current match plays
+	if l.Status != "done" {
+		if songs, serr := s.store.Songs(r.Context(), id); serr == nil {
+			if a, b, ok := pickPair(songs, [2]int64{body.Left, body.Right}); ok {
+				out["next"] = map[string]any{"left": songOut(a), "right": songOut(b)}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleUndo(w http.ResponseWriter, r *http.Request) {

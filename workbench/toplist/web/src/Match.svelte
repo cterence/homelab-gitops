@@ -31,7 +31,11 @@
 
   // prefetched songs held as object URLs: instant play, instant seek
   const blobCache = new Map()
-  const BLOB_CACHE_MAX = 4
+  const BLOB_CACHE_MAX = 6
+
+  // the server peeks the next pair when a result is recorded; its blobs
+  // download while the current match plays so the advance is instant
+  let peek = null
 
   function useCached() {
     // direct component-property assignments so Svelte flushes the new src
@@ -56,7 +60,7 @@
       const url = URL.createObjectURL(blob)
       blobCache.set(song.id, url)
 
-      const inUse = new Set([left?.id, right?.id])
+      const inUse = new Set([left?.id, right?.id, peek?.left?.id, peek?.right?.id])
       for (const [id, u] of blobCache) {
         if (blobCache.size <= BLOB_CACHE_MAX) break
         if (!inUse.has(id)) {
@@ -137,17 +141,23 @@
     swapping = true
     crossfade(null) // the audible side fades down with the visual fade
     const fadeOut = sleep(280)
-    const params = new URLSearchParams()
-    if (avoidPair) params.set('avoid', avoidPair.join(','))
-    const q = params.toString()
     let m
-    try {
-      // the pair swaps behind the fade, so the change is not a hard cut
-      ;[m] = await Promise.all([api(`/api/lists/${list.id}/match${q ? '?' + q : ''}`), fadeOut])
-    } catch (e) {
-      err = e.message
-      swapping = false
-      return
+    if (peek) {
+      m = peek
+      peek = null
+      await fadeOut
+    } else {
+      const params = new URLSearchParams()
+      if (avoidPair) params.set('avoid', avoidPair.join(','))
+      const q = params.toString()
+      try {
+        // the pair swaps behind the fade, so the change is not a hard cut
+        ;[m] = await Promise.all([api(`/api/lists/${list.id}/match${q ? '?' + q : ''}`), fadeOut])
+      } catch (e) {
+        err = e.message
+        swapping = false
+        return
+      }
     }
     swapping = false
 
@@ -193,6 +203,12 @@
       busy = false
       return
     }
+    // warm the peeked pair while the win flourish plays
+    peek = res.next || null
+    if (peek) {
+      prefetch(peek.left)
+      prefetch(peek.right)
+    }
     // every choice deals a fresh randomized pair; the win flourish overlaps
     // the fetch so it adds no delay
     winningSide = side
@@ -211,6 +227,7 @@
   async function undo() {
     if (busy) return
     busy = true
+    peek = null // the peek belongs to a timeline we are stepping back from
     try {
       // the server returns the dropped pair so the same match shows again
       const res = await api(`/api/lists/${list.id}/undo`, { method: 'POST' })
