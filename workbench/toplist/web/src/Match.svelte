@@ -17,6 +17,54 @@
   let matches = list.matches || 0
   let streak = list.stable_streak || 0
 
+  // the listening position at the moment of the last match switch; the next
+  // song continues from it instead of starting over
+  let switchPos = 0
+
+  // prefetched songs held as object URLs: instant play, instant seek
+  const blobCache = new Map()
+  const BLOB_CACHE_MAX = 4
+
+  function snapshot() {
+    const el = playing === 'left' ? leftEl : playing === 'right' ? rightEl : null
+    if (el && !el.paused) switchPos = el.currentTime
+  }
+
+  function useCached(song, el) {
+    if (song && blobCache.has(song.id) && el && el.paused) {
+      song.src = blobCache.get(song.id)
+    }
+  }
+
+  async function prefetch(song) {
+    if (!song || blobCache.has(song.id)) return
+
+    try {
+      const res = await fetch(`/api/audio/${song.id}?start=0`)
+      if (!res.ok) return
+
+      const blob = await res.blob()
+      if (blob.size < 1024) return
+
+      const url = URL.createObjectURL(blob)
+      blobCache.set(song.id, url)
+
+      const inUse = new Set([left?.id, right?.id])
+      for (const [id, u] of blobCache) {
+        if (blobCache.size <= BLOB_CACHE_MAX) break
+        if (!inUse.has(id)) {
+          blobCache.delete(id)
+          URL.revokeObjectURL(u)
+        }
+      }
+
+      useCached(left, leftEl)
+      useCached(right, rightEl)
+    } catch {
+      // prefetch failed; streaming from the proxy still works
+    }
+  }
+
   onMount(async () => {
     addEventListener('keydown', onKey)
     await loadMatch()
@@ -39,9 +87,14 @@
   // than the song) are already offset server-side and are left alone.
   function seekToStart(e, song) {
     const el = e.target
-    if (!song || !song.startSec || el.duration === 0) return
+    if (!song || el.duration === 0) return
     const full = song.duration_ms / 1000
-    if (el.duration >= full - 5) el.currentTime = song.startSec
+    if (el.duration < full - 5) return
+    // continue the timeline from the last switch; a fresh session starts
+    // around the song's middle
+    let target = song.startSec || 0
+    if (switchPos > 10 && switchPos < full - 10) target = switchPos
+    el.currentTime = target
   }
 
   function pauseAll() {
@@ -85,10 +138,17 @@
       // a match chooses a side at random to play first
       hintSide = Math.random() < 0.5 ? 'left' : 'right'
     }
+
+    // upgrade to prefetched copies where the cache has them, and warm the rest
+    useCached(left, leftEl)
+    useCached(right, rightEl)
+    prefetch(left)
+    prefetch(right)
   }
 
   async function choose(side) {
     if (busy || !left || !right) return
+    snapshot()
     busy = true
     const winner = side === 'tie' ? 0 : side === 'left' ? left.id : right.id
     let res
@@ -124,6 +184,7 @@
 
   async function skip() {
     if (busy || !left) return
+    snapshot()
     busy = true
     await loadMatch(0, null, [left.id, right.id])
     busy = false
@@ -131,6 +192,7 @@
 
   async function undo() {
     if (busy) return
+    snapshot()
     busy = true
     try {
       // the server returns the dropped pair so the same match shows again
@@ -142,6 +204,10 @@
         left = { ...res.left, src: srcFor(res.left) }
         right = { ...res.right, src: srcFor(res.right) }
         hintSide = null
+        useCached(left, leftEl)
+        useCached(right, rightEl)
+        prefetch(left)
+        prefetch(right)
       } else {
         await loadMatch()
       }
@@ -158,6 +224,22 @@
     dispatch('finished')
   }
 
+  // space pauses the playing side, resumes it, or plays the suggested side
+  function togglePause() {
+    const el = playing === 'left' ? leftEl : playing === 'right' ? rightEl : null
+    if (el && !el.paused) {
+      el.pause()
+
+      return
+    }
+    if (el) {
+      el.play().catch(() => {})
+
+      return
+    }
+    playSide(hintSide || 'left')
+  }
+
   function onKey(e) {
     if (e.target.tagName === 'INPUT') return
     switch (e.key) {
@@ -166,6 +248,10 @@
         break
       case 'ArrowRight':
         tapSide('right')
+        break
+      case ' ':
+        e.preventDefault()
+        togglePause()
         break
       case 's': case 'S': skip(); break
       case 't': case 'T': choose('tie'); break
@@ -225,7 +311,7 @@
   <audio bind:this={rightEl} src={right?.src} preload="none" on:loadedmetadata={(e) => seekToStart(e, right)} />
 
   <footer>
-    <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ work the same · S skip · T tie · U undo</p>
+    <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
     <p class="error">{err}</p>
   </footer>
 </div>
