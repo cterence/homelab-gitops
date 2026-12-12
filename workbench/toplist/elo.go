@@ -19,6 +19,11 @@ const (
 	sameArtistP = 0.30 // same artist in one match: unlikely
 	prevAlbumP  = 0.10 // album from the previous match: very unlikely
 	prevArtistP = 0.10 // artist from the previous match: very unlikely
+
+	// pairing weights, also preferences: every extra match halves a song's
+	// chance, every 100 rating points away halves the opponent's
+	leastPlayedWeight = 0.5
+	ratingHalfLife    = 20.0
 )
 
 // applyElo mutates left/right for one match. winner is a song id, 0 means tie.
@@ -150,8 +155,9 @@ func pairAcceptable(a, b Song, prev [2]Song) bool {
 	return true
 }
 
-// draw picks two distinct songs, both from the least-played pool, the second
-// by rating proximity to the first.
+// draw picks two distinct songs. The first is weighted toward the least-played
+// songs, the second toward a close rating; both are preferences, so a song that
+// is behind or far away still comes up now and then.
 func draw(songs []Song) (Song, Song) {
 	minM := songs[0].Matches
 	for _, s := range songs {
@@ -160,45 +166,40 @@ func draw(songs []Song) (Song, Song) {
 		}
 	}
 
-	var pool []Song
+	a := pickWeighted(songs, func(s Song) float64 {
+		return math.Pow(leastPlayedWeight, float64(s.Matches-minM))
+	})
 
+	rest := make([]Song, 0, len(songs)-1)
 	for _, s := range songs {
-		if s.Matches <= minM+2 {
-			pool = append(pool, s)
-		}
-	}
-
-	a := pool[rand.IntN(len(pool))]
-
-	var rest []Song
-
-	for _, s := range songs {
-		if s.ID != a.ID && s.Matches <= minM+2 {
+		if s.ID != a.ID {
 			rest = append(rest, s)
 		}
 	}
 
-	if len(rest) == 0 {
-		// small pools: fall back to any other song
-		for _, s := range songs {
-			if s.ID != a.ID {
-				rest = append(rest, s)
-			}
+	b := pickWeighted(rest, func(s Song) float64 {
+		return math.Pow(leastPlayedWeight, float64(s.Matches-minM)) *
+			math.Pow(0.5, absDiff(s.Rating, a.Rating)/ratingHalfLife)
+	})
+
+	return a, b
+}
+
+// pickWeighted draws one song with a probability proportional to weight.
+func pickWeighted(songs []Song, weight func(Song) float64) Song {
+	total := 0.0
+	for _, s := range songs {
+		total += weight(s)
+	}
+
+	roll := rand.Float64() * total
+	for _, s := range songs {
+		if roll -= weight(s); roll <= 0 {
+			return s
 		}
 	}
 
-	sort.SliceStable(rest, func(i, j int) bool {
-		return absDiff(rest[i].Rating, a.Rating) < absDiff(rest[j].Rating, a.Rating)
-	})
-
-	top := rest
-	if len(top) > 3 {
-		top = top[:3]
-	}
-
-	b := top[rand.IntN(len(top))]
-
-	return a, b
+	return songs[len(songs)-1] // float drift landed past the last bucket
 }
 
 func absDiff(a, b float64) float64 {

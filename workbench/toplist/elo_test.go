@@ -58,29 +58,34 @@ func TestTopSignature(t *testing.T) {
 	}
 }
 
-func TestPickPair(t *testing.T) {
+func TestPickPairPrefersLeastPlayed(t *testing.T) {
 	songs := []Song{
 		{ID: 1, Rating: 1500, Matches: 0},
 		{ID: 2, Rating: 1550, Matches: 0},
 		{ID: 3, Rating: 1200, Matches: 5},
-		{ID: 4, Rating: 1000, Matches: 6},
 	}
 
-	a, b, ok := pickPair(songs, [2]int64{})
-	if !ok {
-		t.Fatal("expected a pair")
-	}
+	const draws = 2000
 
-	if a.ID == b.ID {
-		t.Fatal("pair must be two distinct songs")
-	}
-	// heavily-played songs must stay out of the pair while fresh ones
-	// exist, on either side
-	for i := 0; i < 50; i++ {
-		a, b, _ = pickPair(songs, [2]int64{})
-		if a.ID >= 3 || b.ID >= 3 {
-			t.Fatalf("picked an exhausted song: %d %d", a.ID, b.ID)
+	seen := map[int64]int{}
+
+	for range draws {
+		a, b, ok := pickPair(songs, [2]int64{})
+		if !ok || a.ID == b.ID {
+			t.Fatalf("expected two distinct songs, got %d and %d", a.ID, b.ID)
 		}
+
+		seen[a.ID]++
+		seen[b.ID]++
+	}
+
+	// 0.5^5 puts the exhausted song at ~3% of the others: it shows up, rarely
+	if fresh := seen[1] + seen[2]; fresh < 2*draws*9/10 {
+		t.Fatalf("fresh songs should dominate both sides: %v", seen)
+	}
+
+	if seen[3] == 0 {
+		t.Fatalf("the least-played bias must be a preference, not a rule: %v", seen)
 	}
 }
 
