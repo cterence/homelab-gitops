@@ -35,10 +35,10 @@
 
   function useCached() {
     // direct component-property assignments so Svelte flushes the new src
-    if (left && blobCache.has(left.id) && leftEl && leftEl.paused) {
+    if (left && blobCache.has(left.id)) {
       left.src = blobCache.get(left.id)
     }
-    if (right && blobCache.has(right.id) && rightEl && rightEl.paused) {
+    if (right && blobCache.has(right.id)) {
       right.src = blobCache.get(right.id)
     }
   }
@@ -64,8 +64,6 @@
           URL.revokeObjectURL(u)
         }
       }
-
-      useCached()
     } catch {
       // prefetch failed; streaming from the proxy still works
     }
@@ -108,10 +106,10 @@
   }
 
   function playSide(side) {
-    const el = side === 'left' ? leftEl : rightEl
-    const other = side === 'left' ? rightEl : leftEl
-    other?.pause()
-    el?.play().catch((why) => console.warn('play blocked:', why.name))
+    // both sides run at once; only the chosen one is unmuted, so a switch
+    // never stops and restarts a song
+    leftEl?.play().catch((why) => console.warn('play blocked:', why.name))
+    rightEl?.play().catch((why) => console.warn('play blocked:', why.name))
     playing = side
     hintSide = null
   }
@@ -145,11 +143,10 @@
     // opened this view carries over, so autoplay is allowed. The DOM must
     // flush the new src before play(), or play() hits an empty element.
     hintSide = Math.random() < 0.5 ? 'left' : 'right'
+    // upgrade to cached copies before play, so the first play is instant
+    useCached()
     await tick()
     playSide(hintSide)
-
-    // upgrade to prefetched copies where the cache has them, and warm the rest
-    useCached()
     prefetch(left)
     prefetch(right)
   }
@@ -245,14 +242,16 @@
 
   // space pauses the playing side, resumes it, or plays the suggested side
   function togglePause() {
-    const el = playing === 'left' ? leftEl : playing === 'right' ? rightEl : null
-    if (el && !el.paused) {
-      el.pause()
+    if (playing && leftEl && !leftEl.paused) {
+      // park both together so they stay in sync
+      leftEl.pause()
+      rightEl?.pause()
 
       return
     }
-    if (el) {
-      el.play().catch(() => {})
+    if (playing) {
+      leftEl?.play().catch(() => {})
+      rightEl?.play().catch(() => {})
 
       return
     }
@@ -351,6 +350,7 @@
 
   <audio
     bind:this={leftEl}
+    muted={playing !== 'left'}
     src={left?.src}
     preload="none"
     on:loadedmetadata={(e) => seekToStart(e, left)}
@@ -361,6 +361,7 @@
   />
   <audio
     bind:this={rightEl}
+    muted={playing !== 'right'}
     src={right?.src}
     preload="none"
     on:loadedmetadata={(e) => seekToStart(e, right)}
