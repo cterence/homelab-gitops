@@ -37,6 +37,7 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("GET /lists/{id}/match", s.handleNextMatch)
 	api.HandleFunc("POST /lists/{id}/match", s.handleRecordMatch)
 	api.HandleFunc("POST /lists/{id}/undo", s.handleUndo)
+	api.HandleFunc("POST /lists/{id}/reset", s.handleReset)
 	api.HandleFunc("POST /lists/{id}/finish", s.handleFinish)
 	api.HandleFunc("GET /lists/{id}/ranking", s.handleRanking)
 	api.HandleFunc("GET /lists/{id}/export.csv", s.handleExport)
@@ -649,6 +650,23 @@ func (s *server) handleUndo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"left": songOut(left), "right": songOut(right),
 	})
+}
+
+func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad list id")
+
+		return
+	}
+
+	if err := s.store.ResetRanking(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "resetting list")
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) handleFinish(w http.ResponseWriter, r *http.Request) {

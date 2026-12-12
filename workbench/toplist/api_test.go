@@ -193,6 +193,20 @@ func TestAPIRankingFlow(t *testing.T) {
 		t.Fatal("finished list should refuse new matches")
 	}
 
+	// reset revives a finished list: pool kept, matches wiped
+	if code, _ := do(t, c, "POST", ts.URL+"/api/lists/1/reset", ""); code != 204 {
+		t.Fatal("reset list")
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/lists", "")
+	if code != 200 || !strings.Contains(body, `"status":"pooling"`) || !strings.Contains(body, `"matches":0`) {
+		t.Fatalf("reset list should be a fresh pooling session: %s", body)
+	}
+
+	if code, _ := do(t, c, "GET", ts.URL+"/api/lists/1/songs", ""); code != 200 {
+		t.Fatal("pool must survive the reset")
+	}
+
 	if code, _ := do(t, c, "DELETE", ts.URL+"/api/lists/1", ""); code != 204 {
 		t.Fatal("delete list")
 	}

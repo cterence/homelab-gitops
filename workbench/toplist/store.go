@@ -312,6 +312,32 @@ func (s *Store) FinishList(ctx context.Context, listID int64) error {
 	return err
 }
 
+// ResetRanking wipes a list's matches and ratings but keeps its pool.
+func (s *Store) ResetRanking(ctx context.Context, listID int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM matches WHERE list_id = ?`, listID); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE songs SET rating = 1500, matches = 0 WHERE list_id = ?`, listID); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE lists SET status = 'pooling', stable_streak = 0, last_top = '' WHERE id = ?`,
+		listID); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
 // RecordMatch stores one result, updates ratings and the stability streak,
 // and flips pooling lists to active.
 func (s *Store) RecordMatch(ctx context.Context, listID, leftID, rightID, winnerID int64) (*List, error) {

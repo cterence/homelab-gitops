@@ -15,24 +15,29 @@
   let msg = ''
 
   // two-step inline confirmations instead of native dialogs
-  let armedPull = false
-  let armedFinish = false
+  let armed = null
   let armTimer = null
 
   function arm(which, fn) {
     clearTimeout(armTimer)
-    if (which === 'pull' ? !armedPull : !armedFinish) {
-      armedPull = which === 'pull'
-      armedFinish = which === 'finish'
-      armTimer = setTimeout(() => {
-        armedPull = armedFinish = false
-      }, 4000)
+    if (armed !== which) {
+      armed = which
+      armTimer = setTimeout(() => (armed = null), 4000)
 
       return
     }
 
-    armedPull = armedFinish = false
+    armed = null
     fn()
+  }
+
+  async function reset() {
+    try {
+      await api(`/api/lists/${list.id}/reset`, { method: 'POST' })
+      await refresh()
+    } catch (e) {
+      err = e.message
+    }
   }
 
   onMount(refresh)
@@ -119,11 +124,14 @@
       <div class="row between">
         <h2>Candidate pool</h2>
         <div class="row">
-          <button class="btn" class:danger={armedPull} disabled={busy} on:click={() => arm('pull', pull)}>
-            {busy ? 'Pulling…' : armedPull ? 'Replace pool?' : 'Pull top played'}
+          <button class="btn" class:danger={armed === 'pull'} disabled={busy} on:click={() => arm('pull', pull)}>
+            {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
           </button>
-          <button class="btn" class:danger={armedFinish} on:click={() => arm('finish', finish)}>
-            {armedFinish ? 'Lock it in?' : 'Finish now'}
+          <button class="btn" class:danger={armed === 'reset'} on:click={() => arm('reset', reset)}>
+            {armed === 'reset' ? 'Wipe matches?' : 'Reset ranking'}
+          </button>
+          <button class="btn" class:danger={armed === 'finish'} on:click={() => arm('finish', finish)}>
+            {armed === 'finish' ? 'Lock it in?' : 'Finish now'}
           </button>
           {#if list.status === 'active'}
             <button class="btn primary" on:click={rank}>Rank</button>
@@ -170,7 +178,12 @@
   <section class="card">
     <div class="row between">
       <h2>Ranking</h2>
-      <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+      <div class="row">
+        <button class="btn" class:danger={armed === 'reset'} on:click={() => arm('reset', reset)}>
+          {armed === 'reset' ? 'Wipe matches?' : 'Reset ranking'}
+        </button>
+        <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+      </div>
     </div>
     {#if ranking.length}
       <ol class="ranklist">
