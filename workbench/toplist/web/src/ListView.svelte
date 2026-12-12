@@ -1,8 +1,8 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-svelte'
+  import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-svelte'
   import { api } from './api.js'
-  import { statusLabel } from './status.js'
+  import { statusLabel, trackLabel } from './labels.js'
 
   const dispatch = createEventDispatcher()
 
@@ -112,8 +112,10 @@
     }
   }
 
-  // hand-matching: a dialog with its own search, so the query can be fixed
-  let findIdx = null
+  // hand-matching: a dialog with its own search, so the query can be fixed.
+  // it serves an unmatched chart entry and a pooled song that points at the
+  // wrong Jellyfin item (renamed, rescanned, or only just added).
+  let findTarget = null // { unmatchedIdx } | { song }
   let findQuery = ''
   let findResults = []
   let findBusy = false
@@ -122,10 +124,9 @@
   let findTimer = null
   let findInput = null
 
-  async function openFind(i) {
-    const u = unmatched[i]
-    findIdx = i
-    findQuery = [u.title, u.artist].filter(Boolean).join(' ')
+  async function openFind(target) {
+    findTarget = target
+    findQuery = [target.title, target.artist].filter(Boolean).join(' ')
     findResults = []
     findErr = ''
     await tick()
@@ -134,10 +135,18 @@
     runFind()
   }
 
+  function openFindUnmatched(i) {
+    openFind({ unmatchedIdx: i, ...unmatched[i] })
+  }
+
+  function openFindSong(s) {
+    openFind({ song: s, ...s })
+  }
+
   function closeFind() {
     clearTimeout(findTimer)
     findSeq++
-    findIdx = null
+    findTarget = null
     findQuery = ''
     findResults = []
     findErr = ''
@@ -171,11 +180,17 @@
   }
 
   async function pickFind(jfID) {
-    const i = findIdx
-    if (i === null) return
+    const t = findTarget
+    if (!t) return
     try {
-      await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
-      await dismissUnmatched(i)
+      if (t.song) {
+        // keep the rating: only the media pointer moves
+        await api(`/api/lists/${list.id}/songs/${t.song.id}`, { method: 'PUT', body: { jf_id: jfID } })
+        await refresh()
+      } else {
+        await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
+        await dismissUnmatched(t.unmatchedIdx)
+      }
       closeFind()
     } catch (e) {
       findErr = e.message
@@ -441,7 +456,7 @@
               {/if}
               <img src={s.art} alt="" width="40" height="40" />
               <span class="titles">
-                <span>{s.title}</span>
+                <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
                 <span class="muted">{s.artist}</span>
               </span>
               <span class="muted stats">{s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L</span>
@@ -485,7 +500,7 @@
                 <span class="muted">{u.artist}</span>
               </span>
               <span class="row">
-                <button class="btn" on:click={() => openFind(i)}>Find</button>
+                <button class="btn" on:click={() => openFindUnmatched(i)}>Find</button>
                 <button class="btn danger" on:click={() => dismissUnmatched(i)} aria-label={`Dismiss ${u.title}`}>✕</button>
               </span>
             </div>
@@ -528,12 +543,22 @@
             <li>
               <img src={s.art} alt="" width="40" height="40" />
               <span class="titles">
-                <span>{s.title}</span>
+                <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
                 <span class="muted">{s.artist}</span>
               </span>
               <span class="muted">{s.play_count} plays</span>
+              <button
+                class="btn iconbtn"
+                on:click={() => openFindSong(s)}
+                aria-label={`Match ${s.title} in Jellyfin`}
+                title="Match in Jellyfin"
+              >
+                <Search size={16} />
+              </button>
               {#if list.status === 'pooling'}
-                <button class="btn danger" on:click={() => remove(s.id)} aria-label={`Remove ${s.title}`}>✕</button>
+                <button class="btn iconbtn danger" on:click={() => remove(s.id)} aria-label={`Remove ${s.title}`}>
+                  <X size={16} />
+                </button>
               {/if}
             </li>
           {/each}
@@ -559,7 +584,7 @@
         <img src={previewSong.art} alt={previewSong.album} />
         <div class="meta">
           <div class="names">
-            <strong>{previewSong.title}</strong>
+            <strong>{#if trackLabel(previewSong)}<span class="trk">{trackLabel(previewSong)}</span>{/if}{previewSong.title}</strong>
             <span class="muted">{previewSong.artist}</span>
           </div>
         </div>
@@ -567,12 +592,12 @@
           <path bind:this={playerPath} d="M0,10 L120,10" />
         </svg>
         <div class="pcontrols">
-          <button class="btn" on:click={() => step(-1)} aria-label="Previous song"><SkipBack size={20} /></button>
-          <button class="btn" on:click={togglePause} aria-label="Pause or resume">
+          <button class="btn iconbtn" on:click={() => step(-1)} aria-label="Previous song"><SkipBack size={20} /></button>
+          <button class="btn iconbtn" on:click={togglePause} aria-label="Pause or resume">
             {#if pausedNow}<Play size={20} />{:else}<Pause size={20} />{/if}
           </button>
-          <button class="btn" on:click={() => step(1)} aria-label="Next song"><SkipForward size={20} /></button>
-          <button class="btn" on:click={closePreview} aria-label="Close preview"><X size={20} /></button>
+          <button class="btn iconbtn" on:click={() => step(1)} aria-label="Next song"><SkipForward size={20} /></button>
+          <button class="btn iconbtn" on:click={closePreview} aria-label="Close preview"><X size={20} /></button>
         </div>
       </div>
     </div>
@@ -589,7 +614,7 @@
     on:ended={() => (pausedNow = true)}
   ></audio>
 
-  {#if findIdx !== null && unmatched[findIdx]}
+  {#if findTarget}
     <div
       class="overlay"
       role="dialog"
@@ -601,9 +626,10 @@
     >
       <div class="card findcard">
         <div>
-          <h2>Match a song</h2>
+          <h2>{findTarget.song ? 'Match this song in Jellyfin' : 'Match a song'}</h2>
           <p class="muted">
-            {unmatched[findIdx].title}{#if unmatched[findIdx].artist} · {unmatched[findIdx].artist}{/if}
+            {findTarget.title}{#if findTarget.artist} · {findTarget.artist}{/if}
+            {#if findTarget.song && trackLabel(findTarget.song)}· track {trackLabel(findTarget.song)}{/if}
           </p>
         </div>
 
@@ -635,16 +661,20 @@
 
         <div class="row findactions">
           <button class="btn" type="button" on:click={closeFind}>Cancel</button>
-          <button
-            class="btn danger"
-            type="button"
-            on:click={() => {
-              dismissUnmatched(findIdx)
-              closeFind()
-            }}
-          >
-            Dismiss track
-          </button>
+          {#if findTarget.song}
+            <p class="muted hint">Replaces the media only: the rating and played matches stay.</p>
+          {:else}
+            <button
+              class="btn danger"
+              type="button"
+              on:click={() => {
+                dismissUnmatched(findTarget.unmatchedIdx)
+                closeFind()
+              }}
+            >
+              Dismiss track
+            </button>
+          {/if}
         </div>
       </div>
     </div>
@@ -747,6 +777,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .trk {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    margin-right: 6px;
+  }
   img {
     border-radius: 6px;
   }
@@ -835,6 +870,11 @@
   }
   .findactions {
     justify-content: flex-end;
+    align-items: center;
+  }
+  .findactions .hint {
+    margin-right: auto;
+    font-size: 13px;
   }
   .pov {
     position: fixed;
@@ -892,13 +932,14 @@
     gap: 8px;
   }
   /* square icon targets: .btn padding would push the glyph off centre */
-  .pcontrols .btn {
+  .iconbtn {
     width: 44px;
     height: 44px;
     padding: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
   }
   .string {
     position: absolute;

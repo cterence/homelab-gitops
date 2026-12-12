@@ -55,6 +55,7 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("GET /lists/{id}/songs", s.handleGetSongs)
 	api.HandleFunc("POST /lists/{id}/songs", s.handleAddSong)
 	api.HandleFunc("DELETE /lists/{id}/songs/{sid}", s.handleRemoveSong)
+	api.HandleFunc("PUT /lists/{id}/songs/{sid}", s.handleRematchSong)
 	api.HandleFunc("POST /lists/{id}/pool", s.handleBuildPool)
 	api.HandleFunc("GET /lists/{id}/unmatched", s.handleUnmatched)
 	api.HandleFunc("DELETE /lists/{id}/unmatched", s.handleDismissUnmatched)
@@ -189,6 +190,7 @@ func songOut(g Song) map[string]any {
 	return map[string]any{
 		"id": g.ID, "title": g.Title, "artist": g.Artist, "album": g.Album,
 		"year": g.Year, "duration_ms": g.DurationMS, "play_count": g.PlayCount,
+		"track": g.TrackNumber, "disc": g.DiscNumber,
 		"rating": g.Rating, "matches": g.Matches, "wins": g.Wins, "losses": g.Losses,
 		"art": "/api/art/" + strconv.FormatInt(g.ID, 10),
 	}
@@ -609,6 +611,68 @@ func (s *server) handleRemoveSong(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.store.RemoveSong(r.Context(), id, sid); err != nil {
 		writeError(w, http.StatusInternalServerError, "removing song")
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRematchSong points a pooled song at another Jellyfin item. Only the
+// media pointer moves: the rating and the played matches stay as they are.
+func (s *server) handleRematchSong(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad list id")
+
+		return
+	}
+
+	sid, err := pathID(r, "sid")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad song id")
+
+		return
+	}
+
+	var body struct {
+		JfID string `json:"jf_id"`
+	}
+	if err := readJSON(r, &body); err != nil || body.JfID == "" {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	if _, ok := s.listOrFail(w, r, id); !ok {
+		return
+	}
+
+	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	if err != nil {
+		writeError(w, http.StatusPreconditionFailed, err.Error())
+
+		return
+	}
+
+	item, err := jf.item(r.Context(), body.JfID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	g := songFromItem(item)
+	g.ListID = id
+
+	if err := s.store.RematchSong(r.Context(), id, sid, &g); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "song not found")
+
+			return
+		}
+
+		writeError(w, http.StatusInternalServerError, "rematching song")
 
 		return
 	}

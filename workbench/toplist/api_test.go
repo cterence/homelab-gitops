@@ -600,6 +600,85 @@ func TestAPILogout(t *testing.T) {
 	}
 }
 
+func TestAPIRematchSong(t *testing.T) {
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"L","source":"jellyfin","top_n":2,"pool_size":32}`); code != 201 {
+		t.Fatal("create list")
+	}
+
+	ctx := context.Background()
+
+	ids := make([]int64, 0, 2)
+
+	for _, jf := range []string{"a", "b"} {
+		id, err := s.store.AddSong(ctx, &Song{ListID: 1, JfID: jf, Title: jf, Artist: "x", DurationMS: 200000})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	if _, err := s.store.RecordMatch(ctx, 1, ids[0], ids[1], ids[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := s.store.Song(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// a stand-in Jellyfin that serves one fixed item for any id
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Id":"new","AlbumId":"alb","Name":"Fixed","Artists":["New Artist"],
+			"Album":"New Album","ProductionYear":2001,"RunTimeTicks":2000000000,"IndexNumber":7}`))
+	}))
+	t.Cleanup(jf.Close)
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "tok", "jellyfin_user_id": "u",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, body := do(t, c, "PUT", ts.URL+"/api/lists/1/songs/"+jsonInt(ids[0]), `{"jf_id":"new"}`)
+	if code != http.StatusNoContent {
+		t.Fatalf("rematch: %d %s", code, body)
+	}
+
+	after, err := s.store.Song(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if after.JfID != "new" || after.Title != "Fixed" || after.TrackNumber != 7 {
+		t.Fatalf("media pointer not taken from jellyfin: %+v", after)
+	}
+
+	if after.Rating != before.Rating || after.Matches != before.Matches {
+		t.Fatalf("rematch must keep the ranking: %v/%v -> %v/%v",
+			before.Rating, before.Matches, after.Rating, after.Matches)
+	}
+
+	if code, body := do(t, c, "PUT", ts.URL+"/api/lists/1/songs/9999", `{"jf_id":"new"}`); code != http.StatusNotFound {
+		t.Fatalf("rematch of a missing song: got %d %s, want 404", code, body)
+	}
+
+	if code, body := do(t, c, "PUT", ts.URL+"/api/lists/1/songs/"+jsonInt(ids[0]), `{}`); code != http.StatusBadRequest {
+		t.Fatalf("rematch without jf_id: got %d %s, want 400", code, body)
+	}
+}
+
 func TestAPILoginRateLimit(t *testing.T) {
 	_, ts := newTestServer(t)
 	c := clientWithJar(t)

@@ -48,6 +48,7 @@ cookie set by `POST /api/login`.
 | DELETE | `/api/lists/{id}` | drop a list and everything under it |
 | GET | `/api/lists/{id}/songs` | pool contents |
 | POST | `/api/lists/{id}/songs` | `{jf_id}` manual add |
+| PUT | `/api/lists/{id}/songs/{sid}` | `{jf_id}` re-point one song at another Jellyfin item |
 | DELETE | `/api/lists/{id}/songs/{sid}` | manual remove |
 | POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin |
 | GET | `/api/lists/{id}/unmatched` | tracks the last pull could not match |
@@ -71,8 +72,14 @@ Elo (K=32, start 1500) with least-played pairing bias and rating-proximate
 opponents. A list is done after 20 consecutive matches leave the top-N order
 unchanged, or once every song has played 6 matches. Recording a match on a
 finished list is refused; undo replays all matches from scratch and reopens
-the list, so it stays the way back from a mis-tap. Data lives in one SQLite
-file, dumped daily by the `sqlite-dump` chart and snapshotted by Velero.
+the list, so it stays the way back from a mis-tap.
+
+Pool songs carry Jellyfin's track and disc number, so the untitled tracks of an
+album stay distinguishable. Re-pointing a song at another Jellyfin item keeps
+its rating and matches: that is how a track that only appears in the library
+later, or one that a rescan re-created with a new id, rejoins a ranking that
+already started. Data lives in one SQLite file, dumped daily by the
+`sqlite-dump` chart and snapshotted by Velero.
 
 ## Development
 
