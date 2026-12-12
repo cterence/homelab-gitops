@@ -195,7 +195,7 @@
               <span>{s.title}</span>
               <span class="muted">{s.artist}</span>
             </span>
-            <span class="muted">{s.play_count} plays</span>
+            <span class="muted stats">{s.play_count} plays · {Math.round(s.rating)} elo · {s.matches} matches</span>
           </li>
         {/each}
       </ol>
@@ -301,6 +301,10 @@
   .top .num {
     color: var(--accent);
     font-weight: 700;
+  }
+  .stats {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   .ok {
     color: #8fce74;
