@@ -37,6 +37,7 @@ type Song struct {
 	ID         int64
 	ListID     int64
 	JfID       string
+	JfAlbumID  string
 	Title      string
 	Artist     string
 	Album      string
@@ -67,6 +68,9 @@ func openStore(path string) (*Store, error) {
 
 		return nil, fmt.Errorf("migrating %s: %w", path, err)
 	}
+
+	// older databases predate jf_album_id; duplicate-column errors are fine
+	_, _ = db.Exec(`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`)
 
 	return &Store{db: db}, nil
 }
@@ -211,7 +215,7 @@ func (s *Store) Song(ctx context.Context, id int64) (*Song, error) {
 
 func (s *Store) querySongs(ctx context.Context, where string, args ...any) ([]Song, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, list_id, jf_id, title, artist, album, year, art_tag,
+		`SELECT id, list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
 			duration_ms, play_count, rating, matches
 		 FROM songs `+where, args...)
 	if err != nil {
@@ -223,7 +227,7 @@ func (s *Store) querySongs(ctx context.Context, where string, args ...any) ([]So
 
 	for rows.Next() {
 		var g Song
-		if err := rows.Scan(&g.ID, &g.ListID, &g.JfID, &g.Title, &g.Artist, &g.Album,
+		if err := rows.Scan(&g.ID, &g.ListID, &g.JfID, &g.JfAlbumID, &g.Title, &g.Artist, &g.Album,
 			&g.Year, &g.ArtTag, &g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches); err != nil {
 			return nil, err
 		}
@@ -259,10 +263,10 @@ func (s *Store) ReplacePool(ctx context.Context, listID int64, songs []Song) err
 	for i := range songs {
 		songs[i].ListID = listID
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO songs (list_id, jf_id, title, artist, album, year, art_tag,
+			`INSERT INTO songs (list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
 				duration_ms, play_count, rating, matches)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
-			listID, songs[i].JfID, songs[i].Title, songs[i].Artist, songs[i].Album,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
+			listID, songs[i].JfID, songs[i].JfAlbumID, songs[i].Title, songs[i].Artist, songs[i].Album,
 			songs[i].Year, songs[i].ArtTag, songs[i].DurationMS, songs[i].PlayCount); err != nil {
 			return err
 		}
@@ -285,10 +289,10 @@ func (s *Store) AddSong(ctx context.Context, g *Song) (int64, error) {
 	}
 
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO songs (list_id, jf_id, title, artist, album, year, art_tag,
+		`INSERT INTO songs (list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
 			duration_ms, play_count, rating, matches)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
-		g.ListID, g.JfID, g.Title, g.Artist, g.Album, g.Year, g.ArtTag, g.DurationMS, g.PlayCount)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
+		g.ListID, g.JfID, g.JfAlbumID, g.Title, g.Artist, g.Album, g.Year, g.ArtTag, g.DurationMS, g.PlayCount)
 	if err != nil {
 		return 0, err
 	}
@@ -387,10 +391,10 @@ func (s *Store) txSong(ctx context.Context, tx *sql.Tx, id int64) (Song, error) 
 	var g Song
 
 	err := tx.QueryRowContext(ctx,
-		`SELECT id, list_id, jf_id, title, artist, album, year, art_tag,
+		`SELECT id, list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
 			duration_ms, play_count, rating, matches
 		 FROM songs WHERE id = ?`, id).
-		Scan(&g.ID, &g.ListID, &g.JfID, &g.Title, &g.Artist, &g.Album,
+		Scan(&g.ID, &g.ListID, &g.JfID, &g.JfAlbumID, &g.Title, &g.Artist, &g.Album,
 			&g.Year, &g.ArtTag, &g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, ErrNotFound
@@ -401,7 +405,7 @@ func (s *Store) txSong(ctx context.Context, tx *sql.Tx, id int64) (Song, error) 
 
 func (s *Store) txSongs(ctx context.Context, tx *sql.Tx, listID int64) ([]Song, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, list_id, jf_id, title, artist, album, year, art_tag,
+		`SELECT id, list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
 			duration_ms, play_count, rating, matches
 		 FROM songs WHERE list_id = ?`, listID)
 	if err != nil {
@@ -413,7 +417,7 @@ func (s *Store) txSongs(ctx context.Context, tx *sql.Tx, listID int64) ([]Song, 
 
 	for rows.Next() {
 		var g Song
-		if err := rows.Scan(&g.ID, &g.ListID, &g.JfID, &g.Title, &g.Artist, &g.Album,
+		if err := rows.Scan(&g.ID, &g.ListID, &g.JfID, &g.JfAlbumID, &g.Title, &g.Artist, &g.Album,
 			&g.Year, &g.ArtTag, &g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches); err != nil {
 			return nil, err
 		}

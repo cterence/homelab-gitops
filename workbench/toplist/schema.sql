@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS songs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   list_id      INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
   jf_id        TEXT NOT NULL,
+  jf_album_id  TEXT NOT NULL DEFAULT '',
   title        TEXT NOT NULL,
   artist       TEXT NOT NULL,
   album        TEXT NOT NULL,

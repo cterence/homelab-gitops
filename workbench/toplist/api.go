@@ -742,7 +742,7 @@ func (s *server) handleAudio(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
-	passthrough(w, r, jf.audioURL(g.JfID, start))
+	passthrough(w, r, jf.audioURL(g.JfID, start), jf.token)
 }
 
 func (s *server) handleArt(w http.ResponseWriter, r *http.Request) {
@@ -753,8 +753,29 @@ func (s *server) handleArt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// audio items carry no image; covers live on the album item. Songs
+	// pooled before jf_album_id was stored fall back to a live lookup.
+	imageID := g.JfAlbumID
+	tag := ""
+
+	if imageID == "" {
+		item, err := jf.item(r.Context(), g.JfID)
+		if err != nil {
+			writeStatusError(w, err)
+
+			return
+		}
+
+		imageID = item.AlbumID
+		if imageID == "" {
+			imageID = g.JfID
+		}
+
+		tag = item.ImageTags["Primary"]
+	}
+
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
-	passthrough(w, r, jf.imageURL(g.JfID, g.ArtTag))
+	passthrough(w, r, jf.imageURL(imageID, tag), jf.token)
 }
 
 func (s *server) songAndJf(r *http.Request) (*Song, *jfClient, error) {
@@ -788,7 +809,7 @@ func writeStatusError(w http.ResponseWriter, err error) {
 }
 
 // passthrough streams an upstream URL to the client, forwarding Range.
-func passthrough(w http.ResponseWriter, r *http.Request, u string) {
+func passthrough(w http.ResponseWriter, r *http.Request, u, token string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 
@@ -798,6 +819,8 @@ func passthrough(w http.ResponseWriter, r *http.Request, u string) {
 
 		return
 	}
+
+	req.Header.Set("Authorization", `MediaBrowser Token="`+token+`"`)
 
 	if rg := r.Header.Get("Range"); rg != "" {
 		req.Header.Set("Range", rg)

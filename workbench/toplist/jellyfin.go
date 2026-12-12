@@ -19,6 +19,7 @@ const jfAuthHeaderBody = `Client="Toplist", Device="Toplist", DeviceId="toplist"
 
 type jfItem struct {
 	ID             string            `json:"Id"`
+	AlbumID        string            `json:"AlbumId"`
 	Name           string            `json:"Name"`
 	AlbumArtist    string            `json:"AlbumArtist"`
 	Artists        []string          `json:"Artists"`
@@ -203,10 +204,10 @@ func (j *jfClient) topByPlays(ctx context.Context, limit int) ([]jfItem, error) 
 
 // audioURL streams from the given second; Jellyfin remuxes or transcodes to
 // a progressive ogg stream when direct play is impossible, so the match can
-// start mid-song without range support.
+// start mid-song without range support. Auth comes from the Authorization
+// header (passthrough); Jellyfin 12 rejects the api_key query param here.
 func (j *jfClient) audioURL(id string, startSecs float64) string {
 	q := url.Values{
-		"api_key":              {j.token},
 		"DeviceId":             {"toplist"},
 		"StartTimeTicks":       {strconv.FormatInt(int64(startSecs*10_000_000), 10)},
 		"MaxAudioChannels":     {"2"},
@@ -220,7 +221,10 @@ func (j *jfClient) audioURL(id string, startSecs float64) string {
 }
 
 func (j *jfClient) imageURL(id, tag string) string {
-	q := url.Values{"tag": {tag}, "quality": {"90"}, "api_key": {j.token}}
+	q := url.Values{"quality": {"90"}}
+	if tag != "" {
+		q.Set("tag", tag)
+	}
 
 	return j.base + "/Items/" + id + "/Images/Primary?" + q.Encode()
 }
@@ -233,6 +237,7 @@ func songFromItem(g *jfItem) Song {
 
 	return Song{
 		JfID:       g.ID,
+		JfAlbumID:  g.AlbumID,
 		Title:      g.Name,
 		Artist:     g.artist(),
 		Album:      g.Album,

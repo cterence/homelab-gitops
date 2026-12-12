@@ -30,7 +30,18 @@
     // start around the middle of the song
     const dur = song.duration_ms / 1000
     const start = dur > 30 ? dur * (0.4 + Math.random() * 0.2) : 0
+    song.startSec = start
     return `/api/audio/${song.id}?start=${start.toFixed(1)}`
+  }
+
+  // Jellyfin direct play ignores the server-side start offset and sends the
+  // whole file; seek to the stored start then. Transcoded streams (shorter
+  // than the song) are already offset server-side and are left alone.
+  function seekToStart(e, song) {
+    const el = e.target
+    if (!song || !song.startSec || el.duration === 0) return
+    const full = song.duration_ms / 1000
+    if (el.duration >= full - 5) el.currentTime = song.startSec
   }
 
   function pauseAll() {
@@ -215,8 +226,8 @@
     </button>
   </main>
 
-  <audio bind:this={leftEl} src={left?.src} preload="none" />
-  <audio bind:this={rightEl} src={right?.src} preload="none" />
+  <audio bind:this={leftEl} src={left?.src} preload="none" on:loadedmetadata={(e) => seekToStart(e, left)} />
+  <audio bind:this={rightEl} src={right?.src} preload="none" on:loadedmetadata={(e) => seekToStart(e, right)} />
 
   <footer>
     <p class="muted hint">tap to play · swipe or ←/→ to pick the winner · ↓ or S skip · T tie · U undo</p>
