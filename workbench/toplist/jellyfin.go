@@ -1,0 +1,223 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+)
+
+const jfAuthHeader = `MediaBrowser Client="Toplist", Device="Toplist", DeviceId="toplist", Version="1.0"`
+
+type jfItem struct {
+	ID             string            `json:"Id"`
+	Name           string            `json:"Name"`
+	AlbumArtist    string            `json:"AlbumArtist"`
+	Artists        []string          `json:"Artists"`
+	Album          string            `json:"Album"`
+	ProductionYear int               `json:"ProductionYear"`
+	RunTimeTicks   int64             `json:"RunTimeTicks"`
+	ImageTags      map[string]string `json:"ImageTags"`
+	UserData       *struct {
+		PlayCount int `json:"PlayCount"`
+	} `json:"UserData"`
+}
+
+func (i jfItem) artist() string {
+	if len(i.Artists) > 0 {
+		return i.Artists[0]
+	}
+
+	return i.AlbumArtist
+}
+
+func (i jfItem) durationMS() int64 {
+	return i.RunTimeTicks / 10_000
+}
+
+type jfClient struct {
+	base   string
+	token  string
+	userID string
+	hc     *http.Client
+}
+
+func jfFromSettings(ctx context.Context, st *Store, hc *http.Client) (*jfClient, error) {
+	m, err := st.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if m["jellyfin_url"] == "" || m["jellyfin_token"] == "" {
+		return nil, errors.New("jellyfin is not connected")
+	}
+
+	return &jfClient{
+		base:   m["jellyfin_url"],
+		token:  m["jellyfin_token"],
+		userID: m["jellyfin_user_id"],
+		hc:     hc,
+	}, nil
+}
+
+// login authenticates against Jellyfin and returns the access token.
+func (j *jfClient) login(ctx context.Context, base, username, password string) (token, userID, userName string, err error) {
+	body, _ := json.Marshal(map[string]string{"Username": username, "Pw": password})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		base+"/Users/AuthenticateByName", bytes.NewReader(body))
+	if err != nil {
+		return "", "", "", err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Emby-Authorization", jfAuthHeader)
+
+	resp, err := j.hc.Do(req)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", fmt.Errorf("jellyfin returned %s", resp.Status)
+	}
+
+	var out struct {
+		AccessToken string `json:"AccessToken"`
+		User        struct {
+			ID   string `json:"Id"`
+			Name string `json:"Name"`
+		} `json:"User"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", "", "", err
+	}
+
+	if out.AccessToken == "" {
+		return "", "", "", errors.New("jellyfin returned no token")
+	}
+
+	return out.AccessToken, out.User.ID, out.User.Name, nil
+}
+
+func (j *jfClient) get(ctx context.Context, path string, q url.Values, out any) error {
+	u := j.base + path
+	if q != nil {
+		u += "?" + q.Encode()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("X-Emby-Authorization", jfAuthHeader+`, Token="`+j.token+`"`)
+
+	resp, err := j.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("jellyfin %s: %s", path, resp.Status)
+	}
+
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// searchTracks finds audio items matching a free-text query.
+func (j *jfClient) searchTracks(ctx context.Context, term string) ([]jfItem, error) {
+	q := url.Values{
+		"SearchTerm":       {term},
+		"IncludeItemTypes": {"Audio"},
+		"Recursive":        {"true"},
+		"Limit":            {"30"},
+	}
+
+	var out struct {
+		Items []jfItem `json:"Items"`
+	}
+	if err := j.get(ctx, "/Items", q, &out); err != nil {
+		return nil, err
+	}
+
+	return out.Items, nil
+}
+
+// item fetches a single audio item by id.
+func (j *jfClient) item(ctx context.Context, id string) (*jfItem, error) {
+	var out jfItem
+	if err := j.get(ctx, "/Users/"+j.userID+"/Items/"+id, nil, &out); err != nil {
+		return nil, err
+	}
+
+	return &out, nil
+}
+
+// topByPlays returns the most played audio items library-wide.
+func (j *jfClient) topByPlays(ctx context.Context, limit int) ([]jfItem, error) {
+	q := url.Values{
+		"SortBy":           {"PlayCount"},
+		"SortOrder":        {"Descending"},
+		"IncludeItemTypes": {"Audio"},
+		"Recursive":        {"true"},
+		"Limit":            {strconv.Itoa(limit)},
+	}
+
+	var out struct {
+		Items []jfItem `json:"Items"`
+	}
+	if err := j.get(ctx, "/Users/"+j.userID+"/Items", q, &out); err != nil {
+		return nil, err
+	}
+
+	return out.Items, nil
+}
+
+// audioURL streams from the given second; Jellyfin remuxes or transcodes to
+// a progressive ogg stream when direct play is impossible, so the match can
+// start mid-song without range support.
+func (j *jfClient) audioURL(id string, startSecs float64) string {
+	q := url.Values{
+		"api_key":              {j.token},
+		"DeviceId":             {"toplist"},
+		"StartTimeTicks":       {strconv.FormatInt(int64(startSecs*10_000_000), 10)},
+		"MaxAudioChannels":     {"2"},
+		"Container":            {"mp3,aac,m4a,flac,wav,ogg,opus,webma,webm"},
+		"TranscodingContainer": {"ogg"},
+		"TranscodingProtocol":  {"http"},
+		"AudioCodec":           {"opus"},
+	}
+
+	return j.base + "/Audio/" + id + "/universal?" + q.Encode()
+}
+
+func (j *jfClient) imageURL(id, tag string) string {
+	q := url.Values{"tag": {tag}, "quality": {"90"}, "api_key": {j.token}}
+
+	return j.base + "/Items/" + id + "/Images/Primary?" + q.Encode()
+}
+
+func songFromItem(g *jfItem) Song {
+	plays := int64(0)
+	if g.UserData != nil {
+		plays = int64(g.UserData.PlayCount)
+	}
+
+	return Song{
+		JfID:       g.ID,
+		Title:      g.Name,
+		Artist:     g.artist(),
+		Album:      g.Album,
+		Year:       g.ProductionYear,
+		ArtTag:     g.ImageTags["Primary"],
+		DurationMS: g.durationMS(),
+		PlayCount:  plays,
+	}
+}

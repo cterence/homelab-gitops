@@ -15,6 +15,8 @@ result.apk
 workbench/slackmoji/slackmoji
 workbench/gitea-mirror-sync/gitea-mirror-sync
 workbench/pg2sqlite/pg2sqlite
+workbench/toplist/toplist
+workbench/toplist/web/node_modules/
 workbench/docs/public/
 workbench/docs/.hugo_build.lock
 result
