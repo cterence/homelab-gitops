@@ -78,64 +78,8 @@ func pickPair(songs []Song, avoid [2]int64) (Song, Song, bool) {
 	}
 }
 
-// pickOpponent returns a match for pin: opponent close in rating, biased to
-// least played. A pin whose match count outgrows the pool's least-played
-// song by more than two is refused, so a favorite cannot hog the arena.
-func pickOpponent(songs []Song, pin int64) (Song, Song, bool) {
-	var a Song
-
-	found := false
-
-	for _, s := range songs {
-		if s.ID == pin {
-			a, found = s, true
-			break
-		}
-	}
-
-	if !found {
-		return pickPair(songs, [2]int64{})
-	}
-
-	minM := songs[0].Matches
-	for _, s := range songs {
-		if s.Matches < minM {
-			minM = s.Matches
-		}
-	}
-
-	if a.Matches > minM+2 {
-		return pickPair(songs, [2]int64{})
-	}
-
-	var rest []Song
-
-	for _, s := range songs {
-		if s.ID != pin && s.Matches <= minM+2 {
-			rest = append(rest, s)
-		}
-	}
-
-	if len(rest) == 0 {
-		return Song{}, Song{}, false
-	}
-
-	sort.SliceStable(rest, func(i, j int) bool {
-		return absDiff(rest[i].Rating, a.Rating) < absDiff(rest[j].Rating, a.Rating)
-	})
-
-	top := rest
-	if len(top) > 3 {
-		top = top[:3]
-	}
-
-	b := top[rand.IntN(len(top))]
-
-	return a, b, true
-}
-
-// draw picks two distinct songs: first from the least-played pool,
-// then the closest-rated opponent among the top 3.
+// draw picks two distinct songs, both from the least-played pool, the second
+// by rating proximity to the first.
 func draw(songs []Song) (Song, Song) {
 	minM := songs[0].Matches
 	for _, s := range songs {
@@ -157,8 +101,17 @@ func draw(songs []Song) (Song, Song) {
 	var rest []Song
 
 	for _, s := range songs {
-		if s.ID != a.ID {
+		if s.ID != a.ID && s.Matches <= minM+2 {
 			rest = append(rest, s)
+		}
+	}
+
+	if len(rest) == 0 {
+		// small pools: fall back to any other song
+		for _, s := range songs {
+			if s.ID != a.ID {
+				rest = append(rest, s)
+			}
 		}
 	}
 

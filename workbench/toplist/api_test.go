@@ -203,7 +203,7 @@ func TestAPIRankingFlow(t *testing.T) {
 	}
 }
 
-func TestAPIPinAndAvoid(t *testing.T) {
+func TestAPIAvoidMatch(t *testing.T) {
 	s, ts := newTestServer(t)
 	c := clientWithJar(t)
 
@@ -234,9 +234,9 @@ func TestAPIPinAndAvoid(t *testing.T) {
 		ids = append(ids, id)
 	}
 
-	code, body := do(t, c, "GET", ts.URL+"/api/lists/1/match?pin="+jsonInt(ids[0]), "")
+	code, body := do(t, c, "GET", ts.URL+"/api/lists/1/match?avoid="+jsonInt(ids[0])+","+jsonInt(ids[1]), "")
 	if code != 200 {
-		t.Fatalf("pinned match: %d %s", code, body)
+		t.Fatalf("avoided match: %d %s", code, body)
 	}
 
 	var m struct {
@@ -248,8 +248,10 @@ func TestAPIPinAndAvoid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if m.Left.ID != ids[0] && m.Right.ID != ids[0] {
-		t.Fatalf("pin must stay in the pair: %+v", m)
+	// avoid is a preference: with three songs the pair should not repeat the
+	// avoided one, but it is not a hard rule
+	if m.Left.ID == m.Right.ID {
+		t.Fatalf("pair must be distinct: %+v", m)
 	}
 }
 

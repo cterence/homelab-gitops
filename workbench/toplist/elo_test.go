@@ -74,11 +74,12 @@ func TestPickPair(t *testing.T) {
 	if a.ID == b.ID {
 		t.Fatal("pair must be two distinct songs")
 	}
-	// heavily-played songs must be avoided while fresh ones exist
-	for i := 0; i < 20; i++ {
+	// heavily-played songs must stay out of the pair while fresh ones
+	// exist, on either side
+	for i := 0; i < 50; i++ {
 		a, b, _ = pickPair(songs, [2]int64{})
-		if (a.ID == 3 || a.ID == 4) && (b.ID == 3 || b.ID == 4) {
-			t.Fatalf("picked exhausted songs: %d %d", a.ID, b.ID)
+		if a.ID >= 3 || b.ID >= 3 {
+			t.Fatalf("picked an exhausted song: %d %d", a.ID, b.ID)
 		}
 	}
 }
@@ -100,39 +101,15 @@ func TestPickPairAvoid(t *testing.T) {
 	}
 }
 
-func TestPickOpponentPins(t *testing.T) {
+func TestPickPairSmallPoolFallsBack(t *testing.T) {
+	// one fresh song, one exhausted: the exhausted one must still be paired
 	songs := []Song{
-		{ID: 1, Rating: 1600}, {ID: 2, Rating: 1610}, {ID: 3, Rating: 900},
+		{ID: 1, Rating: 1500, Matches: 0},
+		{ID: 2, Rating: 1600, Matches: 9},
 	}
 
-	a, b, ok := pickOpponent(songs, 1)
-	if !ok || a.ID != 1 {
-		t.Fatalf("pin must stay in the pair: %d %d", a.ID, b.ID)
-	}
-
-	if b.ID == 1 {
-		t.Fatal("opponent must differ from pin")
-	}
-
-	if _, _, ok := pickOpponent(songs, 99); !ok {
-		t.Fatal("unknown pin falls back to a fresh pair")
-	}
-}
-
-func TestPickOpponentRefusesTiredChampion(t *testing.T) {
-	songs := []Song{
-		{ID: 1, Rating: 1700, Matches: 9},
-		{ID: 2, Rating: 1500, Matches: 0},
-		{ID: 3, Rating: 1500, Matches: 1},
-		{ID: 4, Rating: 1500, Matches: 0},
-	}
-
-	a, b, ok := pickOpponent(songs, 1)
-	if !ok {
-		t.Fatal("expected a pair")
-	}
-
-	if a.ID == 1 || b.ID == 1 {
-		t.Fatalf("champion past the defense cap must step out: %d %d", a.ID, b.ID)
+	a, b, ok := pickPair(songs, [2]int64{})
+	if !ok || a.ID == b.ID {
+		t.Fatal("a two-song pool must pair them")
 	}
 }

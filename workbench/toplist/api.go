@@ -582,16 +582,7 @@ func (s *server) handleNextMatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var (
-		left, right Song
-		ok          bool
-	)
-	if pin, pinErr := strconv.ParseInt(r.URL.Query().Get("pin"), 10, 64); pinErr == nil {
-		left, right, ok = pickOpponent(songs, pin)
-	} else {
-		left, right, ok = pickPair(songs, avoid)
-	}
-
+	left, right, ok := pickPair(songs, avoid)
 	if !ok {
 		writeError(w, http.StatusConflict, "need at least 2 songs")
 

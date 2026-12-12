@@ -115,10 +115,9 @@
     hintSide = null
   }
 
-  async function loadMatch(pin = 0, keepSide = null, avoidPair = null) {
+  async function loadMatch(avoidPair = null) {
     err = ''
     const params = new URLSearchParams()
-    if (pin) params.set('pin', pin)
     if (avoidPair) params.set('avoid', avoidPair.join(','))
     const q = params.toString()
     let m
@@ -128,27 +127,20 @@
       err = e.message
       return
     }
-    // a refused pin (champion has outgrown the arena) means a fresh pair
-    if (keepSide && (m.left.id === pin || m.right.id === pin)) {
-      // winner stays on its side; the opponent takes the other half
-      const opp = m.left.id === pin ? m.right : m.left
-      opp.src = srcFor(opp)
-      if (keepSide === 'left') right = opp
-      else left = opp
-    } else {
-      left = { ...m.left }
-      right = { ...m.right }
-      // srcFor stores the mid-song start on the object being played; the
-      // spread above must run before it or startSec never lands
-      left.src = srcFor(left)
-      right.src = srcFor(right)
-      // a match chooses a side at random to play first; the gesture that
-      // opened this view carries over, so autoplay is allowed. The DOM must
-      // flush the new src before play(), or play() hits an empty element.
-      hintSide = Math.random() < 0.5 ? 'left' : 'right'
-      await tick()
-      playSide(hintSide)
-    }
+
+    // every match is a freshly randomized pair
+    left = { ...m.left }
+    right = { ...m.right }
+    // srcFor stores the mid-song start on the object being played; the
+    // spread above must run before it or startSec never lands
+    left.src = srcFor(left)
+    right.src = srcFor(right)
+    // a match chooses a side at random to play first; the gesture that
+    // opened this view carries over, so autoplay is allowed. The DOM must
+    // flush the new src before play(), or play() hits an empty element.
+    hintSide = Math.random() < 0.5 ? 'left' : 'right'
+    await tick()
+    playSide(hintSide)
 
     // upgrade to prefetched copies where the cache has them, and warm the rest
     useCached()
@@ -179,21 +171,11 @@
       busy = false
       return
     }
-    if (side !== 'tie') {
-      // winner keeps playing; loser's half gets the next opponent
-      const loserEl = side === 'left' ? rightEl : leftEl
-      loserEl?.pause()
-      if (playing !== side) playSide(side)
-
-      // small win flourish, overlapped with the next-match fetch
-      winningSide = side
-      await Promise.all([loadMatch(winner, side, [left.id, right.id]), sleep(500)])
-      winningSide = null
-    } else {
-      winningSide = 'tie'
-      await Promise.all([loadMatch(0, null, [left.id, right.id]), sleep(400)])
-      winningSide = null
-    }
+    // every choice deals a fresh randomized pair; the win flourish overlaps
+    // the fetch so it adds no delay
+    winningSide = side
+    await Promise.all([loadMatch([left.id, right.id]), sleep(side === 'tie' ? 400 : 500)])
+    winningSide = null
     busy = false
   }
 
