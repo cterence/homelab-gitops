@@ -1,0 +1,41 @@
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lists (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  name          TEXT NOT NULL,
+  source        TEXT NOT NULL,           -- koito | lastfm | jellyfin
+  top_n         INTEGER NOT NULL DEFAULT 20,
+  pool_size     INTEGER NOT NULL DEFAULT 100,
+  status        TEXT NOT NULL DEFAULT 'pooling', -- pooling | active | done
+  stable_streak INTEGER NOT NULL DEFAULT 0,
+  last_top      TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS songs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id      INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  jf_id        TEXT NOT NULL,
+  jf_album_id  TEXT NOT NULL DEFAULT '',
+  title        TEXT NOT NULL,
+  artist       TEXT NOT NULL,
+  album        TEXT NOT NULL,
+  year         INTEGER NOT NULL DEFAULT 0,
+  art_tag      TEXT NOT NULL DEFAULT '',
+  duration_ms  INTEGER NOT NULL DEFAULT 0,
+  play_count   INTEGER NOT NULL DEFAULT 0,
+  rating       REAL NOT NULL DEFAULT 1500,
+  matches      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS matches (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id    INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  left_id    INTEGER NOT NULL,
+  right_id   INTEGER NOT NULL,
+  winner     INTEGER NOT NULL, -- song id, 0 = tie
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

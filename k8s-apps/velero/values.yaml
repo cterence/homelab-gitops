@@ -275,6 +275,7 @@ velero:
           - paperless-ngx
           - pocket-id
           - qbittorrent
+          - toplist
           - vaultwarden
           - vikunja
           - zigbee2mqtt

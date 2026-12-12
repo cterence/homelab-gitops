@@ -111,10 +111,10 @@ namespaces:
   - name: jellyfin
     defaultDeny: true
     allow:
-      [traefik, go-healthcheck, monitoring, jellydash, koito, holyarrs]
+      [traefik, go-healthcheck, monitoring, jellydash, koito, holyarrs, toplist]
   - name: koito
     defaultDeny: true
-    allow: [traefik, monitoring, jellyfin]
+    allow: [traefik, monitoring, jellyfin, toplist]
   - name: kube-system
     defaultDeny: true
     allowRemoteNode: true
@@ -207,6 +207,9 @@ namespaces:
   - name: telegram-hub
     defaultDeny: true
     allow: [traefik, tailscale-operator]
+  - name: toplist
+    defaultDeny: true
+    allow: [tailscale-operator]
   - name: traefik
     defaultDeny: true
     allowWorldIngress: true
