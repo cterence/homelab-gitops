@@ -32,9 +32,13 @@
   const blobCache = new Map()
   const BLOB_CACHE_MAX = 4
 
-  function useCached(song, el) {
-    if (song && blobCache.has(song.id) && el && el.paused) {
-      song.src = blobCache.get(song.id)
+  function useCached() {
+    // direct component-property assignments so Svelte flushes the new src
+    if (left && blobCache.has(left.id) && leftEl && leftEl.paused) {
+      left.src = blobCache.get(left.id)
+    }
+    if (right && blobCache.has(right.id) && rightEl && rightEl.paused) {
+      right.src = blobCache.get(right.id)
     }
   }
 
@@ -60,8 +64,7 @@
         }
       }
 
-      useCached(left, leftEl)
-      useCached(right, rightEl)
+      useCached()
     } catch {
       // prefetch failed; streaming from the proxy still works
     }
@@ -132,8 +135,12 @@
       if (keepSide === 'left') right = opp
       else left = opp
     } else {
-      left = { ...m.left, src: srcFor(m.left) }
-      right = { ...m.right, src: srcFor(m.right) }
+      left = { ...m.left }
+      right = { ...m.right }
+      // srcFor stores the mid-song start on the object being played; the
+      // spread above must run before it or startSec never lands
+      left.src = srcFor(left)
+      right.src = srcFor(right)
       // a match chooses a side at random to play first; the gesture that
       // opened this view carries over, so autoplay is allowed. The DOM must
       // flush the new src before play(), or play() hits an empty element.
@@ -143,8 +150,7 @@
     }
 
     // upgrade to prefetched copies where the cache has them, and warm the rest
-    useCached(left, leftEl)
-    useCached(right, rightEl)
+    useCached()
     prefetch(left)
     prefetch(right)
   }
@@ -207,11 +213,12 @@
       streak = 0
       pauseAll()
       if (res?.left?.id && res?.right?.id) {
-        left = { ...res.left, src: srcFor(res.left) }
-        right = { ...res.right, src: srcFor(res.right) }
+        left = { ...res.left }
+        right = { ...res.right }
+        left.src = srcFor(left)
+        right.src = srcFor(right)
         hintSide = null
-        useCached(left, leftEl)
-        useCached(right, rightEl)
+        useCached()
         prefetch(left)
         prefetch(right)
       } else {
