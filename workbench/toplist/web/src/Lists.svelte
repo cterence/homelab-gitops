@@ -30,6 +30,16 @@
       err = e.message
     }
   }
+
+  async function remove(l) {
+    if (!confirm(`Delete "${l.name}" and its ${l.matches} recorded matches? This cannot be undone.`)) return
+    try {
+      await api(`/api/lists/${l.id}`, { method: 'DELETE' })
+      await refresh()
+    } catch (e) {
+      err = e.message
+    }
+  }
 </script>
 
 <div class="wrap stack">
@@ -73,16 +83,19 @@
 
   <div class="lists">
     {#each lists as l (l.id)}
-      <button class="card list" on:click={() => dispatch('open', l)}>
-        <div class="head">
-          <strong>{l.name}</strong>
-          <span class="badge {l.status}">{l.status === 'pooling' ? 'pool' : l.status === 'active' ? 'ranking' : 'done'}</span>
-        </div>
-        <span class="muted">
-          {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
-          {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
-        </span>
-      </button>
+      <div class="rowcard">
+        <button class="card list" on:click={() => dispatch('open', l)}>
+          <div class="head">
+            <strong>{l.name}</strong>
+            <span class="badge {l.status}">{l.status === 'pooling' ? 'pool' : l.status === 'active' ? 'ranking' : 'done'}</span>
+          </div>
+          <span class="muted">
+            {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
+            {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
+          </span>
+        </button>
+        <button class="btn danger del" title="Delete list" on:click={() => remove(l)}>✕</button>
+      </div>
     {:else}
       <p class="muted">No lists yet. Create one, pull your most-played songs, and start ranking.</p>
     {/each}
@@ -118,6 +131,22 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 14px;
+  }
+  .rowcard {
+    position: relative;
+  }
+  .del {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    padding: 4px 10px;
+    font-size: 13px;
+    opacity: 0.35;
+    transition: opacity 0.15s ease;
+  }
+  .rowcard:hover .del,
+  .del:focus-visible {
+    opacity: 1;
   }
   .list {
     display: flex;

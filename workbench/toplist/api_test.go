@@ -192,6 +192,15 @@ func TestAPIRankingFlow(t *testing.T) {
 	if code, _ := do(t, c, "GET", ts.URL+"/api/lists/1/match", ""); code != 409 {
 		t.Fatal("finished list should refuse new matches")
 	}
+
+	if code, _ := do(t, c, "DELETE", ts.URL+"/api/lists/1", ""); code != 204 {
+		t.Fatal("delete list")
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/lists", "")
+	if code != 200 || strings.Contains(body, `"id":1`) {
+		t.Fatalf("deleted list should be gone: %s", body)
+	}
 }
 
 func TestAPIPinAndAvoid(t *testing.T) {
