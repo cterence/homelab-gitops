@@ -78,7 +78,9 @@ func pickPair(songs []Song, avoid [2]int64) (Song, Song, bool) {
 	}
 }
 
-// pickOpponent returns a match for pin: opponent close in rating, biased to least played.
+// pickOpponent returns a match for pin: opponent close in rating, biased to
+// least played. A pin whose match count outgrows the pool's least-played
+// song by more than two is refused, so a favorite cannot hog the arena.
 func pickOpponent(songs []Song, pin int64) (Song, Song, bool) {
 	var a Song
 
@@ -95,10 +97,21 @@ func pickOpponent(songs []Song, pin int64) (Song, Song, bool) {
 		return pickPair(songs, [2]int64{})
 	}
 
+	minM := songs[0].Matches
+	for _, s := range songs {
+		if s.Matches < minM {
+			minM = s.Matches
+		}
+	}
+
+	if a.Matches > minM+2 {
+		return pickPair(songs, [2]int64{})
+	}
+
 	var rest []Song
 
 	for _, s := range songs {
-		if s.ID != pin {
+		if s.ID != pin && s.Matches <= minM+2 {
 			rest = append(rest, s)
 		}
 	}

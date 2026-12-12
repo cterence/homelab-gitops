@@ -128,7 +128,8 @@
       err = e.message
       return
     }
-    if (keepSide) {
+    // a refused pin (champion has outgrown the arena) means a fresh pair
+    if (keepSide && (m.left.id === pin || m.right.id === pin)) {
       // winner stays on its side; the opponent takes the other half
       const opp = m.left.id === pin ? m.right : m.left
       opp.src = srcFor(opp)

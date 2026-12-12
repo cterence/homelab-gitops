@@ -118,3 +118,21 @@ func TestPickOpponentPins(t *testing.T) {
 		t.Fatal("unknown pin falls back to a fresh pair")
 	}
 }
+
+func TestPickOpponentRefusesTiredChampion(t *testing.T) {
+	songs := []Song{
+		{ID: 1, Rating: 1700, Matches: 9},
+		{ID: 2, Rating: 1500, Matches: 0},
+		{ID: 3, Rating: 1500, Matches: 1},
+		{ID: 4, Rating: 1500, Matches: 0},
+	}
+
+	a, b, ok := pickOpponent(songs, 1)
+	if !ok {
+		t.Fatal("expected a pair")
+	}
+
+	if a.ID == 1 || b.ID == 1 {
+		t.Fatalf("champion past the defense cap must step out: %d %d", a.ID, b.ID)
+	}
+}
