@@ -86,13 +86,15 @@
 
   // Jellyfin direct play ignores the server-side start offset and sends the
   // whole file; seek to the stored start then. Transcoded streams (shorter
-  // than the song) are already offset server-side and are left alone.
+  // than the song) are already offset server-side and are left alone. The
+  // seek retries on canplay in case the loadedmetadata one did not stick.
   function seekToStart(e, song) {
     const el = e.target
-    if (!song || !song.startSec || el.duration === 0) return
+    if (!song || song.didSeek || !song.startSec || el.duration === 0) return
     const full = song.duration_ms / 1000
     if (el.duration < full - 5) return
     el.currentTime = song.startSec
+    song.didSeek = true
   }
 
   function pauseAll() {
@@ -132,9 +134,10 @@
     } else {
       left = { ...m.left, src: srcFor(m.left) }
       right = { ...m.right, src: srcFor(m.right) }
-      pauseAll()
-      // a match chooses a side at random to play first
+      // a match chooses a side at random to play first; the gesture that
+      // opened this view carries over, so autoplay is allowed
       hintSide = Math.random() < 0.5 ? 'left' : 'right'
+      playSide(hintSide)
     }
 
     // upgrade to prefetched copies where the cache has them, and warm the rest
@@ -263,7 +266,12 @@
 
   // tap (or arrow) plays a side; tapping the playing side chooses the winner
   function tapSide(side) {
-    playing === side ? choose(side) : playSide(side)
+    if (playing === side) {
+      // a paused side resumes instead of being chosen
+      pausedNow ? togglePause() : choose(side)
+    } else {
+      playSide(side)
+    }
   }
 </script>
 
@@ -317,6 +325,7 @@
     src={left?.src}
     preload="none"
     on:loadedmetadata={(e) => seekToStart(e, left)}
+    on:canplay={(e) => seekToStart(e, left)}
     on:play={syncPaused}
     on:pause={syncPaused}
     on:ended={syncPaused}
@@ -326,6 +335,7 @@
     src={right?.src}
     preload="none"
     on:loadedmetadata={(e) => seekToStart(e, right)}
+    on:canplay={(e) => seekToStart(e, right)}
     on:play={syncPaused}
     on:pause={syncPaused}
     on:ended={syncPaused}
