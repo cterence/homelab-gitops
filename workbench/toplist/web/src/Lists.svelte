@@ -166,6 +166,15 @@
     justify-content: space-between;
     align-items: center;
     gap: 8px;
+    /* the corner belongs to the delete button */
+    padding-right: 34px;
+  }
+  .head strong {
+    min-width: 0;
+  }
+  .head .badge {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   @media (max-width: 720px) {
     .grid {
