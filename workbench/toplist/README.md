@@ -68,11 +68,14 @@ Jellyfin or stats source is 412.
 
 ## Ranking model
 
-Elo (K=32, start 1500) with least-played pairing bias and rating-proximate
-opponents. A list is done after 20 consecutive matches leave the top-N order
-unchanged, or once every song has played 6 matches. Recording a match on a
-finished list is refused; undo replays all matches from scratch and reopens
-the list, so it stays the way back from a mis-tap.
+Elo (K=32, start 1500). Pairing is weighted, not filtered: every extra match
+halves a song's chance of coming up again, and the opponent is picked with a
+rating-proximity weight, so the least-played songs dominate without ever
+excluding the rest. Repeat album and artist penalties work the same way. A list
+is done after 20 consecutive matches leave the top-N order unchanged, or once
+every song has played 6 matches. Recording a match on a finished list is
+refused; undo replays all matches from scratch and reopens the list, so it
+stays the way back from a mis-tap.
 
 Pool songs carry Jellyfin's track and disc number, so the untitled tracks of an
 album stay distinguishable. Re-pointing a song at another Jellyfin item keeps

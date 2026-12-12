@@ -546,7 +546,7 @@
                 <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
                 <span class="muted">{s.artist}</span>
               </span>
-              <span class="muted">{s.play_count} plays</span>
+              <span class="muted plays">{s.play_count} plays</span>
               <button
                 class="btn iconbtn"
                 on:click={() => openFindSong(s)}
@@ -743,28 +743,30 @@
     margin: 0;
     padding: 0;
   }
-  .pool li,
-  .ranklist li {
-    display: flex;
+  /* a grid, not flex: a nowrap stats line must never squeeze the title */
+  .pool li {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto auto auto;
     align-items: center;
     gap: 12px;
     padding: 6px 0;
+  }
+  .pool li + li,
+  .ranklist li + li {
+    border-top: 1px solid var(--line);
   }
   .ranklist li {
     padding: 0;
   }
   .rowbtn {
-    display: flex;
+    display: grid;
+    grid-template-columns: 2em 40px minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
     width: 100%;
     padding: 6px 0;
     text-align: left;
     cursor: pointer;
-  }
-  .pool li + li,
-  .ranklist li + li {
-    border-top: 1px solid var(--line);
   }
   .titles {
     display: flex;
@@ -972,5 +974,34 @@
   a.btn {
     text-decoration: none;
     display: inline-block;
+  }
+  /* a phone cannot fit the row on one line: the meta drops under the title
+     instead of squeezing it to two characters */
+  @media (max-width: 640px) {
+    .rowbtn {
+      grid-template-columns: 2em 40px minmax(0, 1fr);
+      row-gap: 2px;
+    }
+    .rowbtn .stats {
+      grid-column: 3;
+      grid-row: 2;
+      font-size: 12px;
+    }
+    .pool li {
+      grid-template-columns: 40px minmax(0, 1fr) auto auto;
+      row-gap: 2px;
+    }
+    .pool li .plays {
+      grid-column: 2;
+      grid-row: 2;
+      font-size: 12px;
+    }
+    .actions {
+      width: 100%;
+    }
+    .actions .btn {
+      flex: 1;
+      text-align: center;
+    }
   }
 </style>
