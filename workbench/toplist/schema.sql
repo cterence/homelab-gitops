@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS songs (
   album        TEXT NOT NULL,
   year         INTEGER NOT NULL DEFAULT 0,
   art_tag      TEXT NOT NULL DEFAULT '',
+  track_number INTEGER NOT NULL DEFAULT 0,  -- Jellyfin order in its disc; 0 = unknown
+  disc_number  INTEGER NOT NULL DEFAULT 0,
   duration_ms  INTEGER NOT NULL DEFAULT 0,
   play_count   INTEGER NOT NULL DEFAULT 0,
   rating       REAL NOT NULL DEFAULT 1500,

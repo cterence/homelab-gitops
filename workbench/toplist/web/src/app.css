@@ -45,6 +45,11 @@ button {
   padding: 0;
 }
 
+/* an icon inside a button is a box, not a baseline-aligned glyph */
+button svg {
+  display: block;
+}
+
 .wrap {
   max-width: 960px;
   margin: 0 auto;
@@ -119,7 +124,7 @@ select {
 
 input:focus-visible,
 select:focus-visible,
-.btn:focus-visible,
+button:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

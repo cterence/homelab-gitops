@@ -139,6 +139,13 @@ func (w *statusWriter) WriteHeader(code int) {
 
 func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// probes would drown the log: kubelet hits these every few seconds
+		if r.URL.Path == "/health" {
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
 		slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status)

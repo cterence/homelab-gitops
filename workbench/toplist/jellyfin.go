@@ -18,16 +18,18 @@ import (
 const jfAuthHeaderBody = `Client="Toplist", Device="Toplist", DeviceId="toplist", Version="1.0"`
 
 type jfItem struct {
-	ID             string            `json:"Id"`
-	AlbumID        string            `json:"AlbumId"`
-	Name           string            `json:"Name"`
-	AlbumArtist    string            `json:"AlbumArtist"`
-	Artists        []string          `json:"Artists"`
-	Album          string            `json:"Album"`
-	ProductionYear int               `json:"ProductionYear"`
-	RunTimeTicks   int64             `json:"RunTimeTicks"`
-	ImageTags      map[string]string `json:"ImageTags"`
-	UserData       *struct {
+	ID                string            `json:"Id"`
+	AlbumID           string            `json:"AlbumId"`
+	Name              string            `json:"Name"`
+	AlbumArtist       string            `json:"AlbumArtist"`
+	Artists           []string          `json:"Artists"`
+	Album             string            `json:"Album"`
+	ProductionYear    int               `json:"ProductionYear"`
+	IndexNumber       int               `json:"IndexNumber"`
+	ParentIndexNumber int               `json:"ParentIndexNumber"`
+	RunTimeTicks      int64             `json:"RunTimeTicks"`
+	ImageTags         map[string]string `json:"ImageTags"`
+	UserData          *struct {
 		PlayCount int `json:"PlayCount"`
 	} `json:"UserData"`
 }
@@ -239,14 +241,16 @@ func songFromItem(g *jfItem) Song {
 	}
 
 	return Song{
-		JfID:       g.ID,
-		JfAlbumID:  g.AlbumID,
-		Title:      g.Name,
-		Artist:     g.artist(),
-		Album:      g.Album,
-		Year:       g.ProductionYear,
-		ArtTag:     g.ImageTags["Primary"],
-		DurationMS: g.durationMS(),
-		PlayCount:  plays,
+		JfID:        g.ID,
+		JfAlbumID:   g.AlbumID,
+		Title:       g.Name,
+		Artist:      g.artist(),
+		Album:       g.Album,
+		Year:        g.ProductionYear,
+		ArtTag:      g.ImageTags["Primary"],
+		TrackNumber: g.IndexNumber,
+		DiscNumber:  g.ParentIndexNumber,
+		DurationMS:  g.durationMS(),
+		PlayCount:   plays,
 	}
 }

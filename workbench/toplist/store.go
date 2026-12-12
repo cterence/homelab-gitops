@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -15,6 +16,12 @@ var schema string
 
 // ErrNotFound is returned when a list or song id does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrConflict is returned when a write would change a finished list.
+var ErrConflict = errors.New("list is finished")
+
+// ErrInvalidWinner is returned when a match names a winner outside the pair.
+var ErrInvalidWinner = errors.New("winner is not one of the matched songs")
 
 type Store struct {
 	db *sql.DB
@@ -43,6 +50,8 @@ type Song struct {
 	Album        string
 	Year         int
 	ArtTag       string
+	TrackNumber  int
+	DiscNumber   int
 	DurationMS   int64
 	PlayCount    int64
 	Rating       float64
@@ -130,8 +139,19 @@ func openStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrating %s: %w", path, err)
 	}
 
-	// older databases predate jf_album_id; duplicate-column errors are fine
-	_, _ = db.Exec(`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`)
+	// older databases predate these columns; any other failure must surface
+	for _, migration := range []string{
+		`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE songs ADD COLUMN track_number INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE songs ADD COLUMN disc_number INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := db.Exec(migration); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column name") {
+			_ = db.Close()
+
+			return nil, fmt.Errorf("migrating %s: %w", path, err)
+		}
+	}
 
 	return &Store{db: db}, nil
 }
@@ -153,6 +173,23 @@ func (s *Store) SetSetting(ctx context.Context, key, val string) error {
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, val)
 
 	return err
+}
+
+// DeleteSettings removes the given setting rows, reconnecting nothing.
+func (s *Store) DeleteSettings(ctx context.Context, keys []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, k := range keys {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, k); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
@@ -236,20 +273,24 @@ func (s *Store) CreateList(ctx context.Context, l *List) (int64, error) {
 	return res.LastInsertId()
 }
 
+// DeleteList drops a list; the schema cascades to its songs, matches and
+// unmatched rows.
 func (s *Store) DeleteList(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM lists WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
 
-	for _, table := range []string{"matches", "songs", "lists"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE id = ?`, id); err != nil {
-			return err
-		}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
 	}
 
-	return tx.Commit()
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 func (s *Store) Songs(ctx context.Context, listID int64) ([]Song, error) {
@@ -277,6 +318,7 @@ func (s *Store) Song(ctx context.Context, id int64) (*Song, error) {
 func (s *Store) querySongs(ctx context.Context, where string, args ...any) ([]Song, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
+			track_number, disc_number,
 			duration_ms, play_count, rating, matches,
 			(SELECT COUNT(*) FROM matches m
 				WHERE m.list_id = songs.list_id AND m.winner = songs.id) AS wins,
@@ -295,7 +337,8 @@ func (s *Store) querySongs(ctx context.Context, where string, args ...any) ([]So
 	for rows.Next() {
 		var g Song
 		if err := rows.Scan(&g.ID, &g.ListID, &g.JfID, &g.JfAlbumID, &g.Title, &g.Artist, &g.Album,
-			&g.Year, &g.ArtTag, &g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches,
+			&g.Year, &g.ArtTag, &g.TrackNumber, &g.DiscNumber,
+			&g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches,
 			&g.Wins, &g.Losses); err != nil {
 			return nil, err
 		}
@@ -332,10 +375,11 @@ func (s *Store) ReplacePool(ctx context.Context, listID int64, songs []Song) err
 		songs[i].ListID = listID
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO songs (list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
-				duration_ms, play_count, rating, matches)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
+				track_number, disc_number, duration_ms, play_count, rating, matches)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
 			listID, songs[i].JfID, songs[i].JfAlbumID, songs[i].Title, songs[i].Artist, songs[i].Album,
-			songs[i].Year, songs[i].ArtTag, songs[i].DurationMS, songs[i].PlayCount); err != nil {
+			songs[i].Year, songs[i].ArtTag, songs[i].TrackNumber, songs[i].DiscNumber,
+			songs[i].DurationMS, songs[i].PlayCount); err != nil {
 			return err
 		}
 	}
@@ -358,14 +402,41 @@ func (s *Store) AddSong(ctx context.Context, g *Song) (int64, error) {
 
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO songs (list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
-			duration_ms, play_count, rating, matches)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
-		g.ListID, g.JfID, g.JfAlbumID, g.Title, g.Artist, g.Album, g.Year, g.ArtTag, g.DurationMS, g.PlayCount)
+			track_number, disc_number, duration_ms, play_count, rating, matches)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
+		g.ListID, g.JfID, g.JfAlbumID, g.Title, g.Artist, g.Album, g.Year, g.ArtTag,
+		g.TrackNumber, g.DiscNumber, g.DurationMS, g.PlayCount)
 	if err != nil {
 		return 0, err
 	}
 
 	return res.LastInsertId()
+}
+
+// RematchSong points an existing pool song at another Jellyfin item. The
+// rating, the match count and the played matches stay untouched: only the
+// media behind the song changes.
+func (s *Store) RematchSong(ctx context.Context, listID, songID int64, g *Song) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE songs SET jf_id = ?, jf_album_id = ?, title = ?, artist = ?, album = ?,
+			year = ?, art_tag = ?, track_number = ?, disc_number = ?, duration_ms = ?
+		 WHERE id = ? AND list_id = ?`,
+		g.JfID, g.JfAlbumID, g.Title, g.Artist, g.Album, g.Year, g.ArtTag,
+		g.TrackNumber, g.DiscNumber, g.DurationMS, songID, listID)
+	if err != nil {
+		return err
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 func (s *Store) RemoveSong(ctx context.Context, listID, songID int64) error {
@@ -429,6 +500,19 @@ func (s *Store) RecordMatch(ctx context.Context, listID, leftID, rightID, winner
 		return nil, ErrNotFound
 	}
 
+	if winnerID != 0 && winnerID != leftID && winnerID != rightID {
+		return nil, ErrInvalidWinner
+	}
+
+	l, err := s.txList(ctx, tx, listID)
+	if err != nil {
+		return nil, err
+	}
+
+	if l.Status == "done" {
+		return nil, ErrConflict
+	}
+
 	applyElo(&left, &right, winnerID)
 
 	for _, g := range []Song{left, right} {
@@ -444,12 +528,13 @@ func (s *Store) RecordMatch(ctx context.Context, listID, leftID, rightID, winner
 		return nil, err
 	}
 
-	songs, err := s.txSongs(ctx, tx, listID)
+	// re-read so the returned counts include this match
+	l, err = s.txList(ctx, tx, listID)
 	if err != nil {
 		return nil, err
 	}
 
-	l, err := s.txList(ctx, tx, listID)
+	songs, err := s.txSongs(ctx, tx, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -488,10 +573,11 @@ func (s *Store) txSong(ctx context.Context, tx *sql.Tx, id int64) (Song, error) 
 
 	err := tx.QueryRowContext(ctx,
 		`SELECT id, list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
-			duration_ms, play_count, rating, matches
+			track_number, disc_number, duration_ms, play_count, rating, matches
 		 FROM songs WHERE id = ?`, id).
 		Scan(&g.ID, &g.ListID, &g.JfID, &g.JfAlbumID, &g.Title, &g.Artist, &g.Album,
-			&g.Year, &g.ArtTag, &g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches)
+			&g.Year, &g.ArtTag, &g.TrackNumber, &g.DiscNumber,
+			&g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, ErrNotFound
 	}
@@ -502,7 +588,7 @@ func (s *Store) txSong(ctx context.Context, tx *sql.Tx, id int64) (Song, error) 
 func (s *Store) txSongs(ctx context.Context, tx *sql.Tx, listID int64) ([]Song, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
-			duration_ms, play_count, rating, matches
+			track_number, disc_number, duration_ms, play_count, rating, matches
 		 FROM songs WHERE list_id = ?`, listID)
 	if err != nil {
 		return nil, err
@@ -514,7 +600,8 @@ func (s *Store) txSongs(ctx context.Context, tx *sql.Tx, listID int64) ([]Song, 
 	for rows.Next() {
 		var g Song
 		if err := rows.Scan(&g.ID, &g.ListID, &g.JfID, &g.JfAlbumID, &g.Title, &g.Artist, &g.Album,
-			&g.Year, &g.ArtTag, &g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches); err != nil {
+			&g.Year, &g.ArtTag, &g.TrackNumber, &g.DiscNumber,
+			&g.DurationMS, &g.PlayCount, &g.Rating, &g.Matches); err != nil {
 			return nil, err
 		}
 
