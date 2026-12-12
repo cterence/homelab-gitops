@@ -23,7 +23,7 @@ app-template:
         main:
           image:
             repository: ghcr.io/themartz90/jellydash
-            tag: 2.1.0@sha256:bf6ea51b51b864fae839f316240e0682d60df81e80bab7b3a7081255393e1ea2
+            tag: 2.3.0@sha256:8e9390587b26a1d94632637c448e3f3dcb864681a9cffd7add667ada325e8118
           envFrom:
             - secretRef:
                 name: jellydash-jf-api-token
