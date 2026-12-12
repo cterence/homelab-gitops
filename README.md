@@ -94,6 +94,7 @@ This is an [automatically updated](.github/workflows/update-deployed-apps.yaml) 
 | [slackmoji](./scripts/../k8s-apps/slackmoji) | Shrink GIFs to Slack emoji limits |
 | [tailscale-operator](./scripts/../k8s-apps/tailscale-operator) | A Kubernetes Operator for Tailscale |
 | [telegram-hub](./scripts/../k8s-apps/telegram-hub) | Telegram MCP server (send_message, tts_article) and article-to-audio bot |
+| [toplist](./scripts/../k8s-apps/toplist) | Rank favorite songs into a top-N list via Jellyfin, Koito and Last.fm |
 | [traefik](./scripts/../k8s-apps/traefik) | A Traefik based Kubernetes ingress controller |
 | [vaultwarden](./scripts/../k8s-apps/vaultwarden) | Unofficial Bitwarden compatible server written in Rust |
 | [velero](./scripts/../k8s-apps/velero) | Backup and migrate Kubernetes applications and their persistent volumes |
