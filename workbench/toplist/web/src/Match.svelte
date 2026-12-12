@@ -17,18 +17,17 @@
   let matches = list.matches || 0
   let streak = list.stable_streak || 0
 
-  // the listening position at the moment of the last match switch; the next
-  // song continues from it instead of starting over
-  let switchPos = 0
+  // the equalizer reflects the playing side's real state
+  let pausedNow = true
+
+  function syncPaused() {
+    const el = playing === 'left' ? leftEl : playing === 'right' ? rightEl : null
+    pausedNow = el ? el.paused : true
+  }
 
   // prefetched songs held as object URLs: instant play, instant seek
   const blobCache = new Map()
   const BLOB_CACHE_MAX = 4
-
-  function snapshot() {
-    const el = playing === 'left' ? leftEl : playing === 'right' ? rightEl : null
-    if (el && !el.paused) switchPos = el.currentTime
-  }
 
   function useCached(song, el) {
     if (song && blobCache.has(song.id) && el && el.paused) {
@@ -87,14 +86,10 @@
   // than the song) are already offset server-side and are left alone.
   function seekToStart(e, song) {
     const el = e.target
-    if (!song || el.duration === 0) return
+    if (!song || !song.startSec || el.duration === 0) return
     const full = song.duration_ms / 1000
     if (el.duration < full - 5) return
-    // continue the timeline from the last switch; a fresh session starts
-    // around the song's middle
-    let target = song.startSec || 0
-    if (switchPos > 10 && switchPos < full - 10) target = switchPos
-    el.currentTime = target
+    el.currentTime = song.startSec
   }
 
   function pauseAll() {
@@ -148,7 +143,6 @@
 
   async function choose(side) {
     if (busy || !left || !right) return
-    snapshot()
     busy = true
     const winner = side === 'tie' ? 0 : side === 'left' ? left.id : right.id
     let res
@@ -184,7 +178,6 @@
 
   async function skip() {
     if (busy || !left) return
-    snapshot()
     busy = true
     await loadMatch(0, null, [left.id, right.id])
     busy = false
@@ -192,7 +185,6 @@
 
   async function undo() {
     if (busy) return
-    snapshot()
     busy = true
     try {
       // the server returns the dropped pair so the same match shows again
@@ -284,8 +276,10 @@
         <img src={left.art} alt={left.album} />
         <div class="meta">
           <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
-          {#if playing === 'left'}
+          {#if playing === 'left' && !pausedNow}
             <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+          {:else if playing === 'left' && pausedNow}
+            <span class="eq paused" aria-hidden="true"><i></i><i></i><i></i></span>
           {:else if hintSide === 'left'}
             <span class="play-hint">▶ play</span>
           {/if}
@@ -297,8 +291,10 @@
         <img src={right.art} alt={right.album} />
         <div class="meta">
           <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
-          {#if playing === 'right'}
+          {#if playing === 'right' && !pausedNow}
             <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+          {:else if playing === 'right' && pausedNow}
+            <span class="eq paused" aria-hidden="true"><i></i><i></i><i></i></span>
           {:else if hintSide === 'right'}
             <span class="play-hint">▶ play</span>
           {/if}
@@ -307,8 +303,24 @@
     </button>
   </main>
 
-  <audio bind:this={leftEl} src={left?.src} preload="none" on:loadedmetadata={(e) => seekToStart(e, left)} />
-  <audio bind:this={rightEl} src={right?.src} preload="none" on:loadedmetadata={(e) => seekToStart(e, right)} />
+  <audio
+    bind:this={leftEl}
+    src={left?.src}
+    preload="none"
+    on:loadedmetadata={(e) => seekToStart(e, left)}
+    on:play={syncPaused}
+    on:pause={syncPaused}
+    on:ended={syncPaused}
+  />
+  <audio
+    bind:this={rightEl}
+    src={right?.src}
+    preload="none"
+    on:loadedmetadata={(e) => seekToStart(e, right)}
+    on:play={syncPaused}
+    on:pause={syncPaused}
+    on:ended={syncPaused}
+  />
 
   <footer>
     <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
@@ -413,6 +425,11 @@
   @keyframes bounce {
     0%, 100% { transform: scaleY(0.6); }
     50% { transform: scaleY(1); }
+  }
+  .eq.paused i {
+    animation-play-state: paused;
+    transform: scaleY(0.35);
+    opacity: 0.5;
   }
   footer {
     padding: 8px 16px 12px;
