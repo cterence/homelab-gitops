@@ -1,5 +1,5 @@
 <script>
-  import { createEventDispatcher, onDestroy, onMount } from 'svelte'
+  import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
   import { api } from './api.js'
 
   const dispatch = createEventDispatcher()
@@ -107,7 +107,7 @@
     const el = side === 'left' ? leftEl : rightEl
     const other = side === 'left' ? rightEl : leftEl
     other?.pause()
-    el?.play().catch(() => {})
+    el?.play().catch((why) => console.warn('play blocked:', why.name))
     playing = side
     hintSide = null
   }
@@ -135,8 +135,10 @@
       left = { ...m.left, src: srcFor(m.left) }
       right = { ...m.right, src: srcFor(m.right) }
       // a match chooses a side at random to play first; the gesture that
-      // opened this view carries over, so autoplay is allowed
+      // opened this view carries over, so autoplay is allowed. The DOM must
+      // flush the new src before play(), or play() hits an empty element.
       hintSide = Math.random() < 0.5 ? 'left' : 'right'
+      await tick()
       playSide(hintSide)
     }
 
