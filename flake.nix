@@ -59,6 +59,7 @@
         "grafana-dashboards"
         "jellystat2jellydash"
         "lastfm-scrobble-deduplicator"
+        "toplist"
       ];
 
       # Per-app hooks mirroring the pre-commit setups of the original repos

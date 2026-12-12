@@ -1,0 +1,701 @@
+<script>
+  import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
+  import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-svelte'
+  import { api } from './api.js'
+
+  const dispatch = createEventDispatcher()
+
+  export let list
+
+  let songs = []
+  let ranking = []
+  let search = ''
+  let results = []
+  let busy = false
+  let err = ''
+  let msg = ''
+  let unmatched = []
+  let poolOpen = false
+
+  // two-step inline confirmations instead of native dialogs
+  let armed = null
+  let armTimer = null
+
+  function arm(which, fn) {
+    clearTimeout(armTimer)
+    if (armed !== which) {
+      armed = which
+      armTimer = setTimeout(() => (armed = null), 4000)
+
+      return
+    }
+
+    armed = null
+    fn()
+  }
+
+  async function reset() {
+    try {
+      await api(`/api/lists/${list.id}/reset`, { method: 'POST' })
+      await refresh()
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  onMount(() => {
+    addEventListener('keydown', onKey)
+    refresh()
+  })
+
+  onDestroy(() => {
+    removeEventListener('keydown', onKey)
+    cancelAnimationFrame(waveRaf)
+    audioCtx?.close().catch(() => {})
+  })
+
+  async function refresh() {
+    const [lists, s, r, u] = await Promise.all([
+      api('/api/lists'),
+      api(`/api/lists/${list.id}/songs`),
+      api(`/api/lists/${list.id}/ranking`),
+      api(`/api/lists/${list.id}/unmatched`),
+    ])
+    const mine = lists.find((l) => l.id === list.id)
+    if (mine) list = mine
+    songs = s
+    ranking = r
+    unmatched = u
+    // an empty pool is the first thing to fill: open its section for it
+    if (songs.length === 0 && list.status === 'pooling') poolOpen = true
+  }
+
+  async function pull() {
+    err = msg = ''
+    busy = true
+    try {
+      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
+      msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+      await refresh()
+      // pool is filled: collapse it so Start ranking is the obvious next step
+      poolOpen = false
+    } catch (e) {
+      err = e.message
+    }
+    busy = false
+  }
+
+  // hand-match an unmatched track: search Jellyfin, then add the right result
+  async function findUnmatched(i) {
+    err = ''
+    const u = unmatched[i]
+    try {
+      let res = await api(`/api/jellyfin/search?q=${encodeURIComponent(u.title)}`)
+      if (!res.length && u.artist) {
+        res = await api(`/api/jellyfin/search?q=${encodeURIComponent(u.title + ' ' + u.artist)}`)
+      }
+      unmatched[i] = { ...u, results: res, searched: true }
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  async function dismissUnmatched(i) {
+    const u = unmatched[i]
+    try {
+      await api(
+        `/api/lists/${list.id}/unmatched?title=${encodeURIComponent(u.title)}&artist=${encodeURIComponent(u.artist)}`,
+        { method: 'DELETE' },
+      )
+      await refresh()
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  async function addUnmatched(i, jfID) {
+    try {
+      await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
+      await dismissUnmatched(i)
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  // ranking preview player, styled like a match side
+  let previewSong = null
+  let previewIdx = null
+  let pausedNow = true
+  let playerEl = null
+  let playerPath = null
+  let audioCtx = null
+  let analyser = null
+  let waveRaf = 0
+  const waveBuf = new Uint8Array(1024)
+
+  function openPreview(i) {
+    playIdx(i)
+    waveRaf = requestAnimationFrame(drawWave)
+  }
+
+  async function playIdx(i) {
+    const s = ranking[i]
+    previewIdx = i
+    const dur = s.duration_ms / 1000
+    s.cue = dur > 30 ? dur * (0.25 + Math.random() * 0.5) : 0
+    s.didSeek = false
+    previewSong = s
+    await tick()
+    // keep the ranking row in view as the preview moves through it
+    document.querySelectorAll('.ranklist li')[i]?.scrollIntoView({ block: 'nearest' })
+    ensureGraph()
+    playerEl.play().catch((why) => console.warn('play blocked:', why.name))
+  }
+
+  function step(delta) {
+    if (!ranking.length) return
+    const i = previewIdx === null ? 0 : Math.max(0, Math.min(previewIdx + delta, ranking.length - 1))
+    playIdx(i)
+  }
+
+  function togglePause() {
+    if (!playerEl) return
+    playerEl.paused ? playerEl.play().catch(() => {}) : playerEl.pause()
+  }
+
+  function closePreview() {
+    cancelAnimationFrame(waveRaf)
+    playerEl?.pause()
+    previewSong = null
+    previewIdx = null
+  }
+
+  function ensureGraph() {
+    if (!audioCtx) audioCtx = new AudioContext()
+    if (!analyser) {
+      const src = audioCtx.createMediaElementSource(playerEl)
+      analyser = audioCtx.createAnalyser()
+      analyser.fftSize = waveBuf.length
+      src.connect(analyser).connect(audioCtx.destination)
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+  }
+
+  // Jellyfin direct play ignores the start offset: seek to the cue client side
+  function seekPlayer(e) {
+    const el = e.target
+    const s = previewSong
+    if (!s || s.didSeek || !s.cue || el.duration === 0) return
+    const full = s.duration_ms / 1000
+    if (el.duration < full - 5) return
+    el.currentTime = s.cue
+    s.didSeek = true
+  }
+
+  function drawWave() {
+    waveRaf = requestAnimationFrame(drawWave)
+    if (!playerPath) return
+    if (analyser && previewSong && !pausedNow) {
+      analyser.getByteTimeDomainData(waveBuf)
+      const N = 64
+      let d = ''
+      for (let i = 0; i < N; i++) {
+        const v = waveBuf[Math.floor((i * waveBuf.length) / N)] / 128 - 1
+        d += (i === 0 ? 'M' : 'L') + ((i * 120) / (N - 1)).toFixed(1) + ',' + Math.max(1, Math.min(19, 10 - v * 16)).toFixed(1)
+      }
+      playerPath.setAttribute('d', d)
+    } else {
+      playerPath.setAttribute('d', 'M0,10 L120,10')
+    }
+  }
+
+  function onKey(e) {
+    if (e.target.tagName === 'INPUT' || !previewSong) return
+    switch (e.key) {
+      case 'ArrowDown': case 'ArrowRight':
+        e.preventDefault()
+        step(1)
+        break
+      case 'ArrowUp': case 'ArrowLeft':
+        e.preventDefault()
+        step(-1)
+        break
+      case ' ':
+        e.preventDefault()
+        togglePause()
+        break
+      case 'Escape':
+        closePreview()
+        break
+    }
+  }
+
+  async function runSearch() {
+    err = ''
+    if (search.trim().length < 2) {
+      results = []
+      return
+    }
+    try {
+      results = await api(`/api/jellyfin/search?q=${encodeURIComponent(search)}`)
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  async function add(jfID) {
+    err = ''
+    try {
+      await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
+      await refresh()
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  async function remove(id) {
+    await api(`/api/lists/${list.id}/songs/${id}`, { method: 'DELETE' })
+    await refresh()
+  }
+
+  async function finish() {
+    await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
+    await refresh()
+  }
+
+  function rank() {
+    dispatch('rank')
+  }
+</script>
+
+<div class="wrap stack">
+  <header>
+    <button class="muted back" on:click={() => dispatch('back')}>&larr; Toplists</button>
+    <h1>{list.name}</h1>
+    <p class="muted">
+      <span class="badge {list.status}">{list.status}</span>
+      {list.source} · top {list.top_n} · {list.songs} songs · {list.matches} matches
+      {#if list.status === 'active'}· top {list.top_n} stable for {list.stable_streak}/{list.stable_limit} matches{/if}
+    </p>
+  </header>
+
+  <p class="error">{err}</p>
+  <p class="ok">{msg}</p>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Ranking</h2>
+      <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+    </div>
+
+    {#if ranking.length}
+      <ol class="ranklist">
+        {#each ranking as s, i (s.id)}
+          <li class:playing={previewIdx === i} on:click={() => openPreview(i)} title="Preview song">
+            {#if previewIdx === i}
+              <span class="num" aria-hidden="true">▶</span>
+            {:else}
+              <span class="num">{i + 1}</span>
+            {/if}
+            <img src={s.art} alt="" width="40" height="40" />
+            <span class="titles">
+              <span>{s.title}</span>
+              <span class="muted">{s.artist}</span>
+            </span>
+            <span class="muted stats">{s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L</span>
+          </li>
+        {/each}
+      </ol>
+    {:else if songs.length === 0 && list.status === 'pooling'}
+      <p class="muted">Fill the candidate pool below first, then play matches to build a ranking.</p>
+    {:else}
+      <p class="muted">Play some matches to build a ranking.</p>
+    {/if}
+
+    {#if list.status === 'active'}
+      <div class="cta">
+        <button class="btn primary" on:click={rank}>Rank</button>
+      </div>
+    {:else if list.status !== 'done' && songs.length >= 2}
+      <div class="cta">
+        <button class="btn primary" on:click={rank}>Start ranking</button>
+      </div>
+    {/if}
+
+    {#if list.matches > 0}
+      <div class="situational">
+        {#if list.status === 'active'}
+          <button class="btn" class:danger={armed === 'finish'} on:click={() => arm('finish', finish)}>
+            {armed === 'finish' ? 'Lock it in?' : 'Finish now'}
+          </button>
+        {/if}
+        <button class="btn" class:danger={armed === 'reset'} on:click={() => arm('reset', reset)}>
+          {armed === 'reset' ? 'Wipe matches?' : 'Reset ranking'}
+        </button>
+      </div>
+    {/if}
+  </section>
+
+  {#if list.status !== 'done'}
+    <details class="card" bind:open={poolOpen}>
+      <summary>
+        Candidate pool · {songs.length} songs{#if unmatched.length} · {unmatched.length} unmatched{/if}{#if list.status === 'active'} · frozen{/if}
+      </summary>
+
+      {#if list.status === 'pooling' && unmatched.length}
+        <details class="umblock">
+          <summary>{unmatched.length} unmatched from the last pull</summary>
+          {#each unmatched as u, i}
+            <div class="umrow">
+              <span class="titles">
+                <span>{u.title}</span>
+                <span class="muted">{u.artist}</span>
+              </span>
+              <span class="row">
+                <button class="btn" on:click={() => findUnmatched(i)}>Find</button>
+                <button class="btn danger" on:click={() => dismissUnmatched(i)} title="Dismiss">✕</button>
+              </span>
+            </div>
+            {#if u.searched}
+              {#if u.results.length}
+                <div class="umresults card">
+                  {#each u.results as r (r.jf_id)}
+                    <button class="result" on:click={() => addUnmatched(i, r.jf_id)}>
+                      <span>{r.title}</span>
+                      <span class="muted">{r.artist} · {r.album}</span>
+                    </button>
+                  {/each}
+                </div>
+              {:else}
+                <p class="muted umnone">Nothing found in Jellyfin.</p>
+              {/if}
+            {/if}
+          {/each}
+        </details>
+      {/if}
+
+      {#if list.status === 'pooling'}
+        <div class="row">
+          <button
+            class="btn"
+            class:danger={armed === 'pull'}
+            disabled={busy}
+            on:click={() => (songs.length === 0 ? pull() : arm('pull', pull))}
+          >
+            {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
+          </button>
+        </div>
+
+        <div class="addsearch">
+          <input placeholder="Add a song from Jellyfin…" bind:value={search} on:input={runSearch} />
+          {#if results.length}
+            <div class="results card">
+              {#each results as r (r.jf_id)}
+                <button class="result" on:click={() => add(r.jf_id)}>
+                  <span>{r.title}</span>
+                  <span class="muted">{r.artist} · {r.album}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <p class="muted">Frozen while ranking. Reset the ranking to edit the pool.</p>
+      {/if}
+
+      {#if songs.length}
+        <ul class="pool">
+          {#each songs as s (s.id)}
+            <li>
+              <img src={s.art} alt="" width="40" height="40" />
+              <span class="titles">
+                <span>{s.title}</span>
+                <span class="muted">{s.artist}</span>
+              </span>
+              <span class="muted">{s.play_count} plays</span>
+              {#if list.status === 'pooling'}
+                <button class="btn danger" on:click={() => remove(s.id)} title="Remove">✕</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {:else if list.status === 'pooling'}
+        <p class="muted">Empty. Pull your most-played songs or add some manually.</p>
+      {/if}
+    </details>
+  {/if}
+
+  {#if previewSong}
+    <div class="pov" role="dialog" aria-label="Preview song" on:click|self={closePreview}>
+      <div class="side">
+        <img src={previewSong.art} alt={previewSong.album} />
+        <div class="meta">
+          <div class="names">
+            <strong>{previewSong.title}</strong>
+            <span class="muted">{previewSong.artist}</span>
+          </div>
+        </div>
+        <svg class="string" class:wave={!pausedNow} viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true">
+          <path bind:this={playerPath} d="M0,10 L120,10" />
+        </svg>
+        <div class="pcontrols">
+          <button class="btn" on:click={() => step(-1)} aria-label="Previous song"><SkipBack size={20} /></button>
+          <button class="btn" on:click={togglePause} aria-label="Pause or resume">
+            {#if pausedNow}<Play size={20} />{:else}<Pause size={20} />{/if}
+          </button>
+          <button class="btn" on:click={() => step(1)} aria-label="Next song"><SkipForward size={20} /></button>
+          <button class="btn" on:click={closePreview} aria-label="Close preview"><X size={20} /></button>
+        </div>
+      </div>
+    </div>
+
+    <audio
+      bind:this={playerEl}
+      src={previewSong ? `/api/audio/${previewSong.id}?start=${(previewSong.cue || 0).toFixed(1)}` : null}
+      on:loadedmetadata={seekPlayer}
+      on:canplay={seekPlayer}
+      on:play={() => (pausedNow = false)}
+      on:pause={() => (pausedNow = true)}
+      on:ended={() => (pausedNow = true)}
+    />
+  {/if}
+</div>
+
+<style>
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding-top: 24px;
+    padding-bottom: 64px;
+  }
+  header h1 {
+    margin: 8px 0;
+  }
+  .back {
+    font-size: 14px;
+  }
+  .row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  .row.between {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  h2,
+  p {
+    margin: 0;
+  }
+  .addsearch {
+    position: relative;
+    margin: 16px 0;
+  }
+  .addsearch input {
+    width: 100%;
+  }
+  .results {
+    position: absolute;
+    z-index: 5;
+    top: 46px;
+    left: 0;
+    right: 0;
+    padding: 6px;
+    max-height: 320px;
+    overflow: auto;
+  }
+  .result {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    text-align: left;
+  }
+  .result:hover {
+    background: var(--panel-2);
+  }
+  .pool,
+  .ranklist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .pool li,
+  .ranklist li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 0;
+  }
+  .pool li + li,
+  .ranklist li + li {
+    border-top: 1px solid var(--line);
+  }
+  .titles {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+  .titles span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  img {
+    border-radius: 6px;
+  }
+  .num {
+    width: 2em;
+    text-align: right;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .top .num {
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .stats {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  .cta {
+    display: flex;
+    justify-content: center;
+    margin-top: 18px;
+  }
+  .situational {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .situational .btn {
+    font-size: 13px;
+    padding: 6px 12px;
+    opacity: 0.75;
+  }
+  .unmatched {
+    margin-top: -8px;
+  }
+  .ranklist li {
+    cursor: pointer;
+  }
+  .ranklist li.playing strong {
+    color: var(--accent);
+  }
+  .umblock {
+    margin-bottom: 14px;
+  }
+  .umblock summary {
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .umrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+  }
+  .umresults {
+    margin: 8px 0;
+    padding: 6px;
+  }
+  .umnone {
+    margin: 8px 0;
+    font-size: 13px;
+  }
+  .pov {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20;
+    padding: 16px;
+  }
+  .side {
+    position: relative;
+    width: min(560px, 100%);
+    aspect-ratio: 1;
+    max-height: 82vh;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.5);
+  }
+  .side img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .side .meta {
+    position: absolute;
+    inset: auto 0 0 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 48px 20px 20px;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+    text-align: left;
+  }
+  .side .names {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .side .names strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 17px;
+  }
+  .pcontrols {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    gap: 8px;
+  }
+  .string {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 16px;
+    opacity: 0.4;
+    transition: opacity 0.3s ease;
+  }
+  .string.wave {
+    opacity: 1;
+  }
+  .string path {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+  }
+  audio {
+    display: none;
+  }
+  .ok {
+    color: #8fce74;
+  }
+  a.btn {
+    text-decoration: none;
+    display: inline-block;
+  }
+</style>

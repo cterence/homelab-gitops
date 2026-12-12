@@ -56,6 +56,16 @@ jobs:
         with:
           go-version-file: workbench/${{ matrix.app }}/go.mod
           cache-dependency-path: workbench/${{ matrix.app }}/go.sum
+      - name: Set up Node
+        if: hashFiles('workbench/${{ matrix.app }}/web/package.json') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Build web assets
+        # go:embed needs web/dist at compile time; it is not committed
+        if: hashFiles('workbench/${{ matrix.app }}/web/package.json') != ''
+        run: npm ci && npm run build
+        working-directory: workbench/${{ matrix.app }}/web
       - name: Vet
         run: go vet ./...
         working-directory: workbench/${{ matrix.app }}
