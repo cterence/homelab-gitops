@@ -1,6 +1,7 @@
 <script>
-  import { createEventDispatcher, onMount } from 'svelte'
+  import { createEventDispatcher, onMount, tick } from 'svelte'
   import { api } from './api.js'
+  import { statusLabel } from './status.js'
 
   const dispatch = createEventDispatcher()
 
@@ -12,11 +13,23 @@
   let topN = 20
   let poolSel = '100'
   let poolCustom = 50
+  let nameEl = null
 
   onMount(refresh)
 
   async function refresh() {
-    lists = await api('/api/lists')
+    try {
+      lists = await api('/api/lists')
+    } catch (e) {
+      err = e.message
+    }
+  }
+
+  async function openCreate() {
+    err = ''
+    showCreate = true
+    await tick()
+    nameEl?.focus()
   }
 
   async function create() {
@@ -68,7 +81,7 @@
 <div class="wrap stack">
   <div class="heading">
     <h1>Toplists</h1>
-    <button class="btn primary" on:click={() => (showCreate = true)}>+ New list</button>
+    <button class="btn primary" on:click={openCreate}>+ New list</button>
   </div>
 
   {#if showCreate}
@@ -77,13 +90,15 @@
       role="dialog"
       aria-modal="true"
       aria-label="Create list"
+      tabindex="-1"
       on:click|self={() => (showCreate = false)}
+      on:keydown={(e) => e.key === 'Escape' && (showCreate = false)}
     >
       <form class="card" on:submit|preventDefault={create}>
         <div class="grid">
           <div class="field">
             <label for="name">Name</label>
-            <input id="name" bind:value={name} placeholder="All-time favorites" required />
+            <input id="name" bind:this={nameEl} bind:value={name} placeholder="All-time favorites" required />
           </div>
           <div class="field">
             <label for="source">Stats source</label>
@@ -120,7 +135,7 @@
             {/if}
           </div>
         </div>
-        <p class="error">{err}</p>
+        <p class="error" role="alert">{err}</p>
         <div class="row">
           <button class="btn primary" type="submit">Create list</button>
           <button class="btn" type="button" on:click={() => (showCreate = false)}>Cancel</button>
@@ -131,29 +146,33 @@
 
   <div class="lists">
     {#each lists as l (l.id)}
-      <div
-        class="card list"
-        role="button"
-        tabindex="0"
-        on:click={() => dispatch('open', l)}
-        on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && dispatch('open', l)}
-      >
+      <div class="card list">
         <div class="head">
-          <strong>{l.name}</strong>
-          <span class="badge {l.status}">{l.status === 'pooling' ? 'pool' : l.status === 'active' ? 'ranking' : 'done'}</span>
-          <button class="btn danger del" title="Delete list" on:click|stopPropagation={() => remove(l)}>
+          <button class="open" on:click={() => dispatch('open', l)}>
+            <span class="row-top">
+              <strong>{l.name}</strong>
+              <span class="badge {l.status}">{statusLabel(l.status)}</span>
+            </span>
+            <span class="muted">
+              {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
+              {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
+            </span>
+          </button>
+          <button
+            class="btn danger del"
+            aria-label={`Delete ${l.name}`}
+            on:click={() => remove(l)}
+          >
             {confirmingId === l.id ? 'Delete?' : '✕'}
           </button>
         </div>
-        <span class="muted">
-          {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
-          {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
-        </span>
       </div>
     {:else}
       <p class="muted">No lists yet. Create one, pull your most-played songs, and start ranking.</p>
     {/each}
   </div>
+
+  <p class="error" role="alert">{err}</p>
 </div>
 
 <style>
@@ -173,6 +192,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+  }
+  .heading .btn {
+    min-height: 44px;
   }
   .overlay {
     position: fixed;
@@ -209,11 +231,6 @@
     gap: 14px;
   }
   .list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    text-align: left;
-    cursor: pointer;
     transition:
       transform 0.15s ease,
       border-color 0.15s ease;
@@ -225,21 +242,40 @@
   .head {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
   }
-  .head strong {
-    min-width: 0;
+  .open {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
   }
-  .head .badge {
+  .row-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .row-top strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-top .badge {
     flex-shrink: 0;
     white-space: nowrap;
   }
   .del {
+    min-width: 44px;
+    min-height: 44px;
     padding: 4px 10px;
     font-size: 13px;
-    opacity: 0.6;
+    opacity: 0.75;
     /* no lift, no reveal: the button keeps its place */
     transform: none;
   }

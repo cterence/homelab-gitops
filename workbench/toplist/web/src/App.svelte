@@ -21,9 +21,15 @@
       authed = false
     }
     addEventListener('hashchange', route)
+    addEventListener('toplist:unauthorized', onUnauthorized)
     await route()
     ready = true
   })
+
+  function onUnauthorized() {
+    authed = false
+    list = null
+  }
 
   // hash routes: #/ , #/settings , #/list/<id> , #/list/<id>/match
   function go(hash) {
@@ -73,8 +79,13 @@
     route()
   }
 
-  function logout() {
-    document.cookie = 'toplist_token=; Max-Age=0; path=/'
+  async function logout() {
+    // the session cookie is HttpOnly: only the server can expire it
+    try {
+      await api('/api/logout', { method: 'POST' })
+    } catch {
+      // already signed out server side; drop the local state anyway
+    }
     authed = false
     go('#/')
   }

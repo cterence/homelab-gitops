@@ -82,7 +82,8 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 			out = append(out, TopTrack{Title: it.Item.Title, Artist: artist, Plays: int(it.Item.ListenCount)})
 		}
 
-		if !res.HasNextPage {
+		if !res.HasNextPage || len(res.Items) == 0 {
+			// an empty page ends the chart even if the server claims another
 			break
 		}
 	}

@@ -2,6 +2,7 @@
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
   import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-svelte'
   import { api } from './api.js'
+  import { statusLabel } from './status.js'
 
   const dispatch = createEventDispatcher()
 
@@ -16,6 +17,13 @@
   let msg = ''
   let unmatched = []
   let poolOpen = false
+  // a precondition failure is almost always missing Settings, so link there
+  let errHref = ''
+
+  function fail(e) {
+    err = e.message
+    errHref = e.status === 412 ? '#/settings' : ''
+  }
 
   // two-step inline confirmations instead of native dialogs
   let armed = null
@@ -39,7 +47,7 @@
       await api(`/api/lists/${list.id}/reset`, { method: 'POST' })
       await refresh()
     } catch (e) {
-      err = e.message
+      fail(e)
     }
   }
 
@@ -55,23 +63,28 @@
   })
 
   async function refresh() {
-    const [lists, s, r, u] = await Promise.all([
-      api('/api/lists'),
-      api(`/api/lists/${list.id}/songs`),
-      api(`/api/lists/${list.id}/ranking`),
-      api(`/api/lists/${list.id}/unmatched`),
-    ])
-    const mine = lists.find((l) => l.id === list.id)
-    if (mine) list = mine
-    songs = s
-    ranking = r
-    unmatched = u
-    // an empty pool is the first thing to fill: open its section for it
-    if (songs.length === 0 && list.status === 'pooling') poolOpen = true
+    try {
+      const [lists, s, r, u] = await Promise.all([
+        api('/api/lists'),
+        api(`/api/lists/${list.id}/songs`),
+        api(`/api/lists/${list.id}/ranking`),
+        api(`/api/lists/${list.id}/unmatched`),
+      ])
+      const mine = lists.find((l) => l.id === list.id)
+      if (mine) list = mine
+      songs = s
+      ranking = r
+      unmatched = u
+      // an empty pool is the first thing to fill: open its section for it
+      if (songs.length === 0 && list.status === 'pooling') poolOpen = true
+    } catch (e) {
+      fail(e)
+    }
   }
 
   async function pull() {
     err = msg = ''
+    errHref = ''
     busy = true
     try {
       const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
@@ -80,7 +93,7 @@
       // pool is filled: collapse it so Start ranking is the obvious next step
       poolOpen = false
     } catch (e) {
-      err = e.message
+      fail(e)
     }
     busy = false
   }
@@ -96,7 +109,7 @@
       }
       unmatched[i] = { ...u, results: res, searched: true }
     } catch (e) {
-      err = e.message
+      fail(e)
     }
   }
 
@@ -109,7 +122,7 @@
       )
       await refresh()
     } catch (e) {
-      err = e.message
+      fail(e)
     }
   }
 
@@ -118,7 +131,7 @@
       await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
       await dismissUnmatched(i)
     } catch (e) {
-      err = e.message
+      fail(e)
     }
   }
 
@@ -128,14 +141,17 @@
   let pausedNow = true
   let playerEl = null
   let playerPath = null
+  let previewBox = null
   let audioCtx = null
   let analyser = null
   let waveRaf = 0
   const waveBuf = new Uint8Array(1024)
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
 
   function openPreview(i) {
     playIdx(i)
-    waveRaf = requestAnimationFrame(drawWave)
+    // a scrolling waveform is motion; reduced-motion keeps the flat line
+    if (!reducedMotion) waveRaf = requestAnimationFrame(drawWave)
   }
 
   async function playIdx(i) {
@@ -148,6 +164,7 @@
     await tick()
     // keep the ranking row in view as the preview moves through it
     document.querySelectorAll('.ranklist li')[i]?.scrollIntoView({ block: 'nearest' })
+    previewBox?.focus()
     ensureGraph()
     playerEl.play().catch((why) => console.warn('play blocked:', why.name))
   }
@@ -186,6 +203,8 @@
     const el = e.target
     const s = previewSong
     if (!s || s.didSeek || !s.cue || el.duration === 0) return
+    // an unknown duration means a live transcode the server already offset
+    if (!Number.isFinite(el.duration)) return
     const full = s.duration_ms / 1000
     if (el.duration < full - 5) return
     el.currentTime = s.cue
@@ -230,37 +249,58 @@
     }
   }
 
+  // one search per pause in typing; the sequence drops out-of-order answers
+  let searchTimer = null
+  let searchSeq = 0
+
+  function queueSearch() {
+    clearTimeout(searchTimer)
+    searchTimer = setTimeout(runSearch, 300)
+  }
+
   async function runSearch() {
     err = ''
+    errHref = ''
+    const seq = ++searchSeq
     if (search.trim().length < 2) {
       results = []
       return
     }
     try {
-      results = await api(`/api/jellyfin/search?q=${encodeURIComponent(search)}`)
+      const found = await api(`/api/jellyfin/search?q=${encodeURIComponent(search)}`)
+      if (seq === searchSeq) results = found
     } catch (e) {
-      err = e.message
+      if (seq === searchSeq) fail(e)
     }
   }
 
   async function add(jfID) {
     err = ''
+    errHref = ''
     try {
       await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
       await refresh()
     } catch (e) {
-      err = e.message
+      fail(e)
     }
   }
 
   async function remove(id) {
-    await api(`/api/lists/${list.id}/songs/${id}`, { method: 'DELETE' })
-    await refresh()
+    try {
+      await api(`/api/lists/${list.id}/songs/${id}`, { method: 'DELETE' })
+      await refresh()
+    } catch (e) {
+      fail(e)
+    }
   }
 
   async function finish() {
-    await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
-    await refresh()
+    try {
+      await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
+      await refresh()
+    } catch (e) {
+      fail(e)
+    }
   }
 
   function rank() {
@@ -273,13 +313,16 @@
     <button class="muted back" on:click={() => dispatch('back')}>&larr; Toplists</button>
     <h1>{list.name}</h1>
     <p class="muted">
-      <span class="badge {list.status}">{list.status}</span>
+      <span class="badge {list.status}">{statusLabel(list.status)}</span>
       {list.source} · top {list.top_n} · {list.songs} songs · {list.matches} matches
       {#if list.status === 'active'}· top {list.top_n} stable for {list.stable_streak}/{list.stable_limit} matches{/if}
     </p>
   </header>
 
-  <p class="error">{err}</p>
+  <p class="error" role="alert">
+    {err}
+    {#if errHref}<a href={errHref}>Open Settings</a>{/if}
+  </p>
   <p class="ok">{msg}</p>
 
   <section class="card">
@@ -291,18 +334,20 @@
     {#if ranking.length}
       <ol class="ranklist">
         {#each ranking as s, i (s.id)}
-          <li class:playing={previewIdx === i} on:click={() => openPreview(i)} title="Preview song">
-            {#if previewIdx === i}
-              <span class="num" aria-hidden="true">▶</span>
-            {:else}
-              <span class="num">{i + 1}</span>
-            {/if}
-            <img src={s.art} alt="" width="40" height="40" />
-            <span class="titles">
-              <span>{s.title}</span>
-              <span class="muted">{s.artist}</span>
-            </span>
-            <span class="muted stats">{s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L</span>
+          <li class:playing={previewIdx === i}>
+            <button class="rowbtn" on:click={() => openPreview(i)} aria-label={`Preview ${s.title}`}>
+              {#if previewIdx === i}
+                <span class="num" aria-hidden="true">▶</span>
+              {:else}
+                <span class="num">{i + 1}</span>
+              {/if}
+              <img src={s.art} alt="" width="40" height="40" />
+              <span class="titles">
+                <span>{s.title}</span>
+                <span class="muted">{s.artist}</span>
+              </span>
+              <span class="muted stats">{s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L</span>
+            </button>
           </li>
         {/each}
       </ol>
@@ -314,7 +359,7 @@
 
     {#if list.status === 'active'}
       <div class="cta">
-        <button class="btn primary" on:click={rank}>Rank</button>
+        <button class="btn primary" on:click={rank}>Continue ranking</button>
       </div>
     {:else if list.status !== 'done' && songs.length >= 2}
       <div class="cta">
@@ -353,7 +398,7 @@
               </span>
               <span class="row">
                 <button class="btn" on:click={() => findUnmatched(i)}>Find</button>
-                <button class="btn danger" on:click={() => dismissUnmatched(i)} title="Dismiss">✕</button>
+                <button class="btn danger" on:click={() => dismissUnmatched(i)} aria-label={`Dismiss ${u.title}`}>✕</button>
               </span>
             </div>
             {#if u.searched}
@@ -387,7 +432,7 @@
         </div>
 
         <div class="addsearch">
-          <input placeholder="Add a song from Jellyfin…" bind:value={search} on:input={runSearch} />
+          <input placeholder="Add a song from Jellyfin…" bind:value={search} on:input={queueSearch} />
           {#if results.length}
             <div class="results card">
               {#each results as r (r.jf_id)}
@@ -414,7 +459,7 @@
               </span>
               <span class="muted">{s.play_count} plays</span>
               {#if list.status === 'pooling'}
-                <button class="btn danger" on:click={() => remove(s.id)} title="Remove">✕</button>
+                <button class="btn danger" on:click={() => remove(s.id)} aria-label={`Remove ${s.title}`}>✕</button>
               {/if}
             </li>
           {/each}
@@ -426,7 +471,16 @@
   {/if}
 
   {#if previewSong}
-    <div class="pov" role="dialog" aria-label="Preview song" on:click|self={closePreview}>
+    <div
+      class="pov"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Preview song"
+      tabindex="-1"
+      bind:this={previewBox}
+      on:click|self={closePreview}
+      on:keydown={(e) => e.key === 'Escape' && closePreview()}
+    >
       <div class="side">
         <img src={previewSong.art} alt={previewSong.album} />
         <div class="meta">
@@ -457,7 +511,7 @@
       on:play={() => (pausedNow = false)}
       on:pause={() => (pausedNow = true)}
       on:ended={() => (pausedNow = true)}
-    />
+    ></audio>
   {/if}
 </div>
 
@@ -530,6 +584,18 @@
     gap: 12px;
     padding: 6px 0;
   }
+  .ranklist li {
+    padding: 0;
+  }
+  .rowbtn {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 6px 0;
+    text-align: left;
+    cursor: pointer;
+  }
   .pool li + li,
   .ranklist li + li {
     border-top: 1px solid var(--line);
@@ -553,10 +619,6 @@
     text-align: right;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
-  }
-  .top .num {
-    color: var(--accent);
-    font-weight: 700;
   }
   .stats {
     white-space: nowrap;
@@ -586,10 +648,7 @@
   .unmatched {
     margin-top: -8px;
   }
-  .ranklist li {
-    cursor: pointer;
-  }
-  .ranklist li.playing strong {
+  .ranklist li.playing .titles span:first-child {
     color: var(--accent);
   }
   .umblock {

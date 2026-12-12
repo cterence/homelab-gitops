@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -15,6 +16,12 @@ var schema string
 
 // ErrNotFound is returned when a list or song id does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrConflict is returned when a write would change a finished list.
+var ErrConflict = errors.New("list is finished")
+
+// ErrInvalidWinner is returned when a match names a winner outside the pair.
+var ErrInvalidWinner = errors.New("winner is not one of the matched songs")
 
 type Store struct {
 	db *sql.DB
@@ -130,8 +137,13 @@ func openStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrating %s: %w", path, err)
 	}
 
-	// older databases predate jf_album_id; duplicate-column errors are fine
-	_, _ = db.Exec(`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`)
+	// older databases predate jf_album_id; any other failure must surface
+	if _, err := db.Exec(`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column name") {
+		_ = db.Close()
+
+		return nil, fmt.Errorf("migrating %s: %w", path, err)
+	}
 
 	return &Store{db: db}, nil
 }
@@ -153,6 +165,23 @@ func (s *Store) SetSetting(ctx context.Context, key, val string) error {
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, val)
 
 	return err
+}
+
+// DeleteSettings removes the given setting rows, reconnecting nothing.
+func (s *Store) DeleteSettings(ctx context.Context, keys []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, k := range keys {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, k); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
@@ -236,20 +265,24 @@ func (s *Store) CreateList(ctx context.Context, l *List) (int64, error) {
 	return res.LastInsertId()
 }
 
+// DeleteList drops a list; the schema cascades to its songs, matches and
+// unmatched rows.
 func (s *Store) DeleteList(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM lists WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
 
-	for _, table := range []string{"matches", "songs", "lists"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE id = ?`, id); err != nil {
-			return err
-		}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
 	}
 
-	return tx.Commit()
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 func (s *Store) Songs(ctx context.Context, listID int64) ([]Song, error) {
@@ -429,6 +462,19 @@ func (s *Store) RecordMatch(ctx context.Context, listID, leftID, rightID, winner
 		return nil, ErrNotFound
 	}
 
+	if winnerID != 0 && winnerID != leftID && winnerID != rightID {
+		return nil, ErrInvalidWinner
+	}
+
+	l, err := s.txList(ctx, tx, listID)
+	if err != nil {
+		return nil, err
+	}
+
+	if l.Status == "done" {
+		return nil, ErrConflict
+	}
+
 	applyElo(&left, &right, winnerID)
 
 	for _, g := range []Song{left, right} {
@@ -444,12 +490,13 @@ func (s *Store) RecordMatch(ctx context.Context, listID, leftID, rightID, winner
 		return nil, err
 	}
 
-	songs, err := s.txSongs(ctx, tx, listID)
+	// re-read so the returned counts include this match
+	l, err = s.txList(ctx, tx, listID)
 	if err != nil {
 		return nil, err
 	}
 
-	l, err := s.txList(ctx, tx, listID)
+	songs, err := s.txSongs(ctx, tx, listID)
 	if err != nil {
 		return nil, err
 	}

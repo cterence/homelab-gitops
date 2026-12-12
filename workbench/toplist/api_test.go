@@ -477,3 +477,145 @@ func TestAPIUnmatched(t *testing.T) {
 		t.Fatalf("dismissed entry should be gone: %d %s", code, body)
 	}
 }
+
+func TestAPIMatchRejectsBadWinner(t *testing.T) {
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"L","source":"jellyfin","top_n":2,"pool_size":32}`); code != 201 {
+		t.Fatal("create list")
+	}
+
+	ctx := context.Background()
+
+	ids := make([]int64, 0, 3)
+
+	for _, jf := range []string{"a", "b", "c"} {
+		id, err := s.store.AddSong(ctx, &Song{ListID: 1, JfID: jf, Title: jf, Artist: "x", DurationMS: 200000})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/lists/1/match",
+		`{"left":`+jsonInt(ids[0])+`,"right":`+jsonInt(ids[1])+`,"winner":`+jsonInt(ids[2])+`}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("winner outside the pair: got %d %s, want 400", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/99/match",
+		`{"left":1,"right":2,"winner":0}`); code != http.StatusNotFound {
+		t.Fatalf("match on a missing list: got %d %s, want 404", code, body)
+	}
+
+	if code, body := do(t, c, "GET", ts.URL+"/api/lists/99/match", ""); code != http.StatusNotFound {
+		t.Fatalf("next match on a missing list: got %d %s, want 404", code, body)
+	}
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/lists/1/finish", ""); code != 204 {
+		t.Fatal("finish")
+	}
+
+	code, body = do(t, c, "POST", ts.URL+"/api/lists/1/match",
+		`{"left":`+jsonInt(ids[0])+`,"right":`+jsonInt(ids[1])+`,"winner":`+jsonInt(ids[0])+`}`)
+	if code != http.StatusConflict {
+		t.Fatalf("match on a finished list: got %d %s, want 409", code, body)
+	}
+}
+
+func TestAPIDeleteMissingList(t *testing.T) {
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	if code, body := do(t, c, "DELETE", ts.URL+"/api/lists/42", ""); code != http.StatusNotFound {
+		t.Fatalf("deleting a missing list: got %d %s, want 404", code, body)
+	}
+}
+
+func TestAPISettingsDelete(t *testing.T) {
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/settings",
+		`{"koito_url":"https://koito.example","koito_key":"k","lastfm_user":"me"}`); code != 204 {
+		t.Fatal("save settings")
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/settings", "")
+	if code != 200 || !strings.Contains(body, "koito.example") {
+		t.Fatalf("settings should be stored: %d %s", code, body)
+	}
+
+	if code, _ := do(t, c, "DELETE", ts.URL+"/api/settings/koito", ""); code != 204 {
+		t.Fatal("delete koito settings")
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/settings", "")
+	if code != 200 || strings.Contains(body, "koito.example") || !strings.Contains(body, `"key_set":false`) {
+		t.Fatalf("koito settings should be gone: %d %s", code, body)
+	}
+
+	if !strings.Contains(body, `"me"`) {
+		t.Fatalf("deleting koito must keep last.fm: %s", body)
+	}
+
+	if code, body := do(t, c, "DELETE", ts.URL+"/api/settings/nope", ""); code != http.StatusBadRequest {
+		t.Fatalf("unknown settings group: got %d %s, want 400", code, body)
+	}
+}
+
+func TestAPILogout(t *testing.T) {
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	if code, _ := do(t, c, "GET", ts.URL+"/api/me", ""); code != 204 {
+		t.Fatal("session should be valid after login")
+	}
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/logout", ""); code != 204 {
+		t.Fatal("logout")
+	}
+
+	if code, body := do(t, c, "GET", ts.URL+"/api/me", ""); code != http.StatusUnauthorized {
+		t.Fatalf("session should be gone after logout: %d %s", code, body)
+	}
+}
+
+func TestAPILoginRateLimit(t *testing.T) {
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	for i := range maxLoginFailures {
+		code, body := do(t, c, "POST", ts.URL+"/api/login", `{"token":"wrong"}`)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: got %d %s, want 401", i+1, code, body)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/login", `{"token":"wrong"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("attempt past the limit: got %d %s, want 429", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("the right token must stay blocked while limited: got %d %s", code, body)
+	}
+}

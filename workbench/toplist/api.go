@@ -2,21 +2,42 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 type server struct {
-	store *Store
-	hc    *http.Client
-	token string
+	store   *Store
+	hc      *http.Client
+	token   string
+	limiter loginLimiter
+}
+
+// maxLoginFailures is the number of failed logins allowed per client per minute.
+const maxLoginFailures = 10
+
+// poolWorkers bounds the concurrent Jellyfin lookups of one pool pull.
+const poolWorkers = 8
+
+// settingsGroups maps a disconnect target to the stored keys it clears.
+var settingsGroups = map[string][]string{
+	"jellyfin": {"jellyfin_url", "jellyfin_token", "jellyfin_user_id", "jellyfin_user_name"},
+	"koito":    {"koito_url", "koito_key"},
+	"lastfm":   {"lastfm_user", "lastfm_key"},
 }
 
 func (s *server) routes() *http.ServeMux {
@@ -25,6 +46,7 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("GET /me", s.handleMe)
 	api.HandleFunc("GET /settings", s.handleGetSettings)
 	api.HandleFunc("POST /settings", s.handleSaveSettings)
+	api.HandleFunc("DELETE /settings/{key}", s.handleDeleteSettings)
 	api.HandleFunc("POST /jellyfin/login", s.handleJellyfinLogin)
 	api.HandleFunc("GET /jellyfin/search", s.handleJellyfinSearch)
 	api.HandleFunc("GET /lists", s.handleGetLists)
@@ -51,9 +73,48 @@ func (s *server) routes() *http.ServeMux {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST /api/login", s.handleLogin)
+	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.Handle("/api/", http.StripPrefix("/api", s.auth(api)))
 
 	return mux
+}
+
+// loginLimiter caps failed logins per client so the single token cannot be
+// brute forced from inside the tailnet.
+type loginLimiter struct {
+	mu       sync.Mutex
+	failures map[string]int
+	window   time.Time
+}
+
+func (l *loginLimiter) allow(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.rotate()
+
+	return l.failures[ip] < maxLoginFailures
+}
+
+func (l *loginLimiter) fail(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.rotate()
+
+	if l.failures == nil {
+		l.failures = map[string]int{}
+	}
+
+	l.failures[ip]++
+}
+
+// rotate starts a fresh window once the current one is spent. Callers hold mu.
+func (l *loginLimiter) rotate() {
+	if time.Since(l.window) > time.Minute {
+		l.failures = map[string]int{}
+		l.window = time.Now()
+	}
 }
 
 func (s *server) auth(next http.Handler) http.Handler {
@@ -80,6 +141,24 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// listOrFail loads a list, writing the HTTP error when it does not exist.
+func (s *server) listOrFail(w http.ResponseWriter, r *http.Request, id int64) (*List, bool) {
+	l, err := s.store.List(r.Context(), id)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "list not found")
+
+		return nil, false
+	}
+
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reading list")
+
+		return nil, false
+	}
+
+	return l, true
 }
 
 func readJSON(r *http.Request, v any) error {
@@ -116,6 +195,13 @@ func songOut(g Song) map[string]any {
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !s.limiter.allow(ip) {
+		writeError(w, http.StatusTooManyRequests, "too many attempts, wait a minute")
+
+		return
+	}
+
 	var body struct{ Token string }
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "bad request")
@@ -123,7 +209,8 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if body.Token != s.token {
+	if subtle.ConstantTimeCompare([]byte(body.Token), []byte(s.token)) != 1 {
+		s.limiter.fail(ip)
 		writeError(w, http.StatusUnauthorized, "wrong token")
 
 		return
@@ -131,9 +218,48 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	http.SetCookie(w, &http.Cookie{
 		Name: "toplist_token", Value: s.token, Path: "/",
-		MaxAge: 31536000, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		MaxAge: 31536000, HttpOnly: true, Secure: isTLS(r), SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleLogout expires the session cookie. The cookie is HttpOnly, so only the
+// server can clear it.
+func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: "toplist_token", Value: "", Path: "/",
+		MaxAge: -1, HttpOnly: true, Secure: isTLS(r), SameSite: http.SameSiteLaxMode,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// isTLS reports whether the browser reached us over https, directly or
+// through the ingress.
+func isTLS(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+
+	return host
+}
+
+// contentDisposition builds an attachment header that survives quotes and
+// non-ASCII names: an ASCII fallback plus the RFC 5987 form.
+func contentDisposition(name string) string {
+	fallback := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			return '_'
+		}
+
+		return r
+	}, name)
+
+	return `attachment; filename="` + fallback + `"; filename*=UTF-8''` + url.PathEscape(name)
 }
 
 func (s *server) handleMe(w http.ResponseWriter, _ *http.Request) {
@@ -201,6 +327,23 @@ func (s *server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 			return
 		}
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) handleDeleteSettings(w http.ResponseWriter, r *http.Request) {
+	keys, ok := settingsGroups[r.PathValue("key")]
+	if !ok {
+		writeError(w, http.StatusBadRequest, "unknown settings group")
+
+		return
+	}
+
+	if err := s.store.DeleteSettings(r.Context(), keys); err != nil {
+		writeError(w, http.StatusInternalServerError, "clearing settings")
+
+		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -346,6 +489,12 @@ func (s *server) handleDeleteList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.DeleteList(r.Context(), id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "list not found")
+
+			return
+		}
+
 		writeError(w, http.StatusInternalServerError, "deleting list")
 
 		return
@@ -394,7 +543,12 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if l, lerr := s.store.List(r.Context(), id); lerr == nil && l.Status != "pooling" {
+	l, ok := s.listOrFail(w, r, id)
+	if !ok {
+		return
+	}
+
+	if l.Status != "pooling" {
 		writeError(w, http.StatusConflict, "pool is frozen; reset the ranking to edit it")
 
 		return
@@ -442,7 +596,12 @@ func (s *server) handleRemoveSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if l, lerr := s.store.List(r.Context(), id); lerr == nil && l.Status != "pooling" {
+	l, ok := s.listOrFail(w, r, id)
+	if !ok {
+		return
+	}
+
+	if l.Status != "pooling" {
 		writeError(w, http.StatusConflict, "pool is frozen; reset the ranking to edit it")
 
 		return
@@ -494,10 +653,8 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	l, err := s.store.List(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "reading list")
-
+	l, ok := s.listOrFail(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -529,34 +686,64 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// one Jellyfin search per track: bounded parallelism turns a 100-song pull
+	// from minutes into seconds
+	type matched struct {
+		song *Song
+		miss *TopTrack
+	}
+
+	found := make([]matched, len(tracks))
+
+	grp, gctx := errgroup.WithContext(r.Context())
+	grp.SetLimit(poolWorkers)
+
+	for i, t := range tracks {
+		grp.Go(func() error {
+			item, err := matchTrack(gctx, jf, t)
+			if err != nil {
+				return fmt.Errorf("searching jellyfin: %w", err)
+			}
+
+			if item == nil {
+				found[i].miss = &t
+
+				return nil
+			}
+
+			s := songFromItem(item)
+			if t.Plays > 0 {
+				s.PlayCount = int64(t.Plays)
+			}
+
+			found[i].song = &s
+
+			return nil
+		})
+	}
+
+	if err := grp.Wait(); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
 	var songs []Song
 
 	skipped := 0
 
 	var missed []TopTrack
 
-	for _, t := range tracks {
-		item, err := matchTrack(r.Context(), jf, t)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, "searching jellyfin: "+err.Error())
-
-			return
-		}
-
-		if item == nil {
+	for _, m := range found {
+		if m.miss != nil {
 			skipped++
 
-			missed = append(missed, t)
+			missed = append(missed, *m.miss)
 
 			continue
 		}
 
-		g := songFromItem(item)
-		if g.Artist != "" && t.Plays > 0 {
-			g.PlayCount = int64(t.Plays)
-		}
-
-		songs = append(songs, g)
+		songs = append(songs, *m.song)
 	}
 
 	if len(songs) < 2 {
@@ -640,10 +827,8 @@ func (s *server) handleNextMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	l, err := s.store.List(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "reading list")
-
+	l, ok := s.listOrFail(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -701,7 +886,16 @@ func (s *server) handleRecordMatch(w http.ResponseWriter, r *http.Request) {
 
 	l, err := s.store.RecordMatch(r.Context(), id, body.Left, body.Right, body.Winner)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "recording match")
+		switch {
+		case errors.Is(err, ErrNotFound):
+			writeError(w, http.StatusNotFound, "match not found")
+		case errors.Is(err, ErrInvalidWinner):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, ErrConflict):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, "recording match")
+		}
 
 		return
 	}
@@ -830,7 +1024,7 @@ func (s *server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+l.Name+`-toplist.csv"`)
+	w.Header().Set("Content-Disposition", contentDisposition(l.Name+"-toplist.csv"))
 
 	cw := csv.NewWriter(w)
 

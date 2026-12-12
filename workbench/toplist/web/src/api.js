@@ -4,6 +4,10 @@ export async function api(path, opts = {}) {
     opts.body = JSON.stringify(opts.body)
   }
   const res = await fetch(path, opts)
+  if (res.status === 401 && path !== '/api/login') {
+    // the session cookie is gone or was rotated: fall back to the login screen
+    dispatchEvent(new Event('toplist:unauthorized'))
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
     const err = new Error(body.error || res.statusText)

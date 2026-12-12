@@ -10,32 +10,43 @@
   let koitoKey = ''
   let lastfmUser = ''
   let lastfmKey = ''
-  let msg = ''
-  let err = ''
+  let jfMsg = ''
+  let jfErr = ''
+  let statsMsg = ''
+  let statsErr = ''
 
   onMount(refresh)
 
   async function refresh() {
-    settings = await api('/api/settings')
+    try {
+      settings = await api('/api/settings')
+      // prefill from what is stored so re-login does not mean retyping
+      jfURL = settings.jellyfin.url || jfURL
+      jfUser = settings.jellyfin.user || jfUser
+      koitoURL = settings.koito.url || koitoURL
+      lastfmUser = settings.lastfm.user || lastfmUser
+    } catch (e) {
+      statsErr = e.message
+    }
   }
 
   async function saveJellyfin() {
-    err = msg = ''
+    jfErr = jfMsg = ''
     try {
       const res = await api('/api/jellyfin/login', {
         method: 'POST',
         body: { url: jfURL, username: jfUser, password: jfPass },
       })
-      msg = `Connected to Jellyfin as ${res.user}`
+      jfMsg = `Connected to Jellyfin as ${res.user}`
       jfPass = ''
       await refresh()
     } catch (e) {
-      err = e.message
+      jfErr = e.message
     }
   }
 
   async function saveStats() {
-    err = msg = ''
+    statsErr = statsMsg = ''
     try {
       await api('/api/settings', {
         method: 'POST',
@@ -46,15 +57,31 @@
           lastfm_key: lastfmKey,
         },
       })
-      msg = 'Saved'
+      statsMsg = 'Saved'
       koitoKey = lastfmKey = ''
       await refresh()
     } catch (e) {
-      err = e.message
+      statsErr = e.message
+    }
+  }
+
+  // the server owns the keys, so only a delete can clear them
+  async function disconnect(group) {
+    statsErr = statsMsg = jfErr = jfMsg = ''
+    try {
+      await api(`/api/settings/${group}`, { method: 'DELETE' })
+      await refresh()
+      if (group === 'jellyfin') jfMsg = 'Disconnected'
+      else statsMsg = 'Disconnected'
+    } catch (e) {
+      if (group === 'jellyfin') jfErr = e.message
+      else statsErr = e.message
     }
   }
 
   $: jfConnected = settings?.jellyfin?.url
+  $: koitoConnected = settings?.koito?.url && settings.koito.key_set
+  $: lastfmConnected = settings?.lastfm?.user && settings.lastfm.key_set
 </script>
 
 <div class="wrap stack">
@@ -83,18 +110,25 @@
           <input id="jfpass" type="password" bind:value={jfPass} autocomplete="current-password" />
         </div>
       </div>
+      <p class="error" role="alert">{jfErr}</p>
+      <p class="ok" role="status">{jfMsg}</p>
       <div class="row">
         <button class="btn primary" type="submit">Connect</button>
+        {#if jfConnected}
+          <button class="btn danger" type="button" on:click={() => disconnect('jellyfin')}>
+            Disconnect
+          </button>
+        {/if}
       </div>
     </form>
   </section>
 
   <section class="card">
     <h2>Stats sources</h2>
-    {#if settings?.koito?.url && settings.koito.key_set}
+    {#if koitoConnected}
       <p class="connected">Koito connected at {settings.koito.url}</p>
     {/if}
-    {#if settings?.lastfm?.user && settings.lastfm.key_set}
+    {#if lastfmConnected}
       <p class="connected">Last.fm connected as {settings.lastfm.user}</p>
     {/if}
     <p class="muted">Koito is the default pool source; Last.fm is an alternative.</p>
@@ -106,7 +140,7 @@
         </div>
         <div class="field">
           <label for="kkey">Koito API key</label>
-          <input id="kkey" type="password" bind:value={koitoKey} />
+          <input id="kkey" type="password" bind:value={koitoKey} autocomplete="off" />
         </div>
         <div class="field">
           <label for="luser">Last.fm username</label>
@@ -114,17 +148,26 @@
         </div>
         <div class="field">
           <label for="lkey">Last.fm API key</label>
-          <input id="lkey" type="password" bind:value={lastfmKey} />
+          <input id="lkey" type="password" bind:value={lastfmKey} autocomplete="off" />
         </div>
       </div>
+      <p class="error" role="alert">{statsErr}</p>
+      <p class="ok" role="status">{statsMsg}</p>
       <div class="row">
         <button class="btn primary" type="submit">Save</button>
+        {#if koitoConnected}
+          <button class="btn danger" type="button" on:click={() => disconnect('koito')}>
+            Disconnect Koito
+          </button>
+        {/if}
+        {#if lastfmConnected}
+          <button class="btn danger" type="button" on:click={() => disconnect('lastfm')}>
+            Disconnect Last.fm
+          </button>
+        {/if}
       </div>
     </form>
   </section>
-
-  <p class="error">{err}</p>
-  <p class="ok">{msg}</p>
 </div>
 
 <style>
@@ -157,6 +200,10 @@
   .row {
     display: flex;
     gap: 10px;
+    flex-wrap: wrap;
+  }
+  .row .btn {
+    min-height: 44px;
   }
   .ok {
     color: #8fce74;

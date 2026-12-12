@@ -29,6 +29,7 @@
   let activeDeck = 0
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
 
   function playingEl() {
     if (playing !== 'left' && playing !== 'right') return null
@@ -118,6 +119,9 @@
   function seekToStart(e, song) {
     const el = e.target
     if (!song || song.didSeek || !song.startSec || el.duration === 0) return
+    // an unknown duration means a live transcode the server already offset;
+    // seeking again would skip a second time
+    if (!Number.isFinite(el.duration)) return
     const full = song.duration_ms / 1000
     if (el.duration < full - 5) return
     el.currentTime = song.startSec
@@ -202,6 +206,7 @@
   }
 
   function drawStrings() {
+    if (reducedMotion) return // the flat string still shows the playing side
     drawRaf = requestAnimationFrame(drawStrings)
     for (const [side, path, idx] of [['left', leftPath, 0], ['right', rightPath, 1]]) {
       if (!path) continue
@@ -398,7 +403,7 @@
   let armedFinish = false
   let armTimer = null
 
-  function finishNow() {
+  async function finishNow() {
     if (!armedFinish) {
       armedFinish = true
       clearTimeout(armTimer)
@@ -409,10 +414,13 @@
 
     clearTimeout(armTimer)
     armedFinish = false
-    api(`/api/lists/${list.id}/finish`, { method: 'POST' }).then(() => {
+    try {
+      await api(`/api/lists/${list.id}/finish`, { method: 'POST' })
       pauseAll()
       dispatch('finished')
-    })
+    } catch (e) {
+      err = e.message
+    }
   }
 
   // space pauses the playing side, resumes it, or plays the suggested side
@@ -433,7 +441,9 @@
   }
 
   function onKey(e) {
-    if (e.target.tagName === 'INPUT') return
+    // never eat keys meant for a form field or an editable region
+    if (e.target.isContentEditable) return
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return
     switch (e.key) {
       case 'ArrowLeft':
         tapSide('left')
@@ -544,7 +554,7 @@
       on:play={syncPaused}
       on:pause={syncPaused}
       on:ended={syncPaused}
-    />
+    ></audio>
     <audio
       bind:this={els[d][1]}
       src={decks[d].right?.src}
@@ -554,12 +564,12 @@
       on:play={syncPaused}
       on:pause={syncPaused}
       on:ended={syncPaused}
-    />
+    ></audio>
   {/each}
 
   <footer>
     <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
-    <p class="error">{err}</p>
+    <p class="error" role="alert">{err}</p>
   </footer>
 </div>
 
@@ -578,8 +588,8 @@
     font-size: 14px;
   }
   header button {
-    width: 38px;
-    height: 38px;
+    width: 44px;
+    height: 44px;
     padding: 0;
     display: inline-flex;
     align-items: center;
@@ -597,7 +607,11 @@
     padding: 6px 12px;
     font-size: 13px;
   }
+  /* the armed state must survive prefers-reduced-motion, so it also recolors */
   .btn.pulse {
+    background: var(--accent);
+    color: #1a1407;
+    border-color: transparent;
     animation: pulse 1.6s ease-in-out infinite;
   }
   main {
@@ -646,7 +660,8 @@
       filter 0.6s ease;
   }
   .half.dim {
-    opacity: 0.45;
+    /* 0.55 keeps the dimmed title above 4.5:1 on its own cover */
+    opacity: 0.55;
     filter: saturate(0.75);
   }
   .half.live {

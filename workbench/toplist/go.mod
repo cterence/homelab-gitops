@@ -4,6 +4,7 @@ go 1.27.1
 
 require (
 	github.com/urfave/cli/v3 v3.14.0
+	golang.org/x/sync v0.25.0
 	modernc.org/sqlite v1.64.0
 )
 

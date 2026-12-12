@@ -19,11 +19,14 @@ Flags (env override in parentheses):
 - `--port` (`PORT`) — HTTP listen port, default `8080`.
 - `--db` (`TOPLIST_DB`) — SQLite path, default `/data/toplist.db`.
 - `--token` (`TOPLIST_TOKEN`) — required single-user login token. Set via the
-  `toplist` k8s Secret (sops key `toplist.toplist.TOPLIST_TOKEN`).
+  `toplist` k8s Secret (sops key `toplist.toplist.TOPLIST_TOKEN`). The server
+  allows 10 failed logins per client per minute; the right token is refused
+  while that limit is spent.
 
 Jellyfin credentials, the Koito URL/API key and the Last.fm user/API key are
 entered in the app's Settings screen and stored in the database; only the
-login token comes from the environment.
+login token comes from the environment. `DELETE /api/settings/{key}` clears a
+stored group (`jellyfin`, `koito`, `lastfm`); saving settings never clears one.
 
 ## API
 
@@ -33,31 +36,42 @@ cookie set by `POST /api/login`.
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/login` | `{token}` → session cookie |
+| POST | `/api/logout` | expire the session cookie |
+| GET | `/api/me` | 204 while the session is valid |
 | GET | `/health` | probe (no auth) |
 | GET/POST | `/api/settings` | read stats-source config / save keys |
+| DELETE | `/api/settings/{key}` | clear `jellyfin`, `koito` or `lastfm` |
 | POST | `/api/jellyfin/login` | `{url, username, password}` → stores Jellyfin token |
 | GET | `/api/jellyfin/search?q=` | Jellyfin audio search |
 | GET | `/api/lists` | all lists with status and match counts |
 | POST | `/api/lists` | `{name, source: koito\|lastfm\|jellyfin, top_n, pool_size}` |
-| DELETE | `/api/lists/{id}` | drop a list |
+| DELETE | `/api/lists/{id}` | drop a list and everything under it |
 | GET | `/api/lists/{id}/songs` | pool contents |
 | POST | `/api/lists/{id}/songs` | `{jf_id}` manual add |
 | DELETE | `/api/lists/{id}/songs/{sid}` | manual remove |
 | POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin |
-| GET | `/api/lists/{id}/match` | next pair; `?pin=` keeps the last winner, `?avoid=a,b` |
-| POST | `/api/lists/{id}/match` | `{left, right, winner}` (winner `0` = tie) |
+| GET | `/api/lists/{id}/unmatched` | tracks the last pull could not match |
+| DELETE | `/api/lists/{id}/unmatched?title=&artist=` | dismiss one of them |
+| GET | `/api/lists/{id}/match` | next pair; `?avoid=a,b` skips two song ids |
+| POST | `/api/lists/{id}/match` | `{left, right, winner}` (winner `0` = tie, else one of the pair) |
 | POST | `/api/lists/{id}/undo` | drop last match, replay the rest |
+| POST | `/api/lists/{id}/reset` | wipe the matches, keep the pool |
 | POST | `/api/lists/{id}/finish` | lock the list |
 | GET | `/api/lists/{id}/ranking` | songs ordered by rating |
 | GET | `/api/lists/{id}/export.csv` | CSV export |
 | GET | `/api/audio/{sid}?start=seconds` | proxied Jellyfin audio from an offset |
 | GET | `/api/art/{sid}` | proxied album art |
 
+Missing ids are 404, a frozen pool or finished list is 409, and an unconnected
+Jellyfin or stats source is 412.
+
 ## Ranking model
 
 Elo (K=32, start 1500) with least-played pairing bias and rating-proximate
 opponents. A list is done after 20 consecutive matches leave the top-N order
-unchanged. Undo replays all matches from scratch. Data lives in one SQLite
+unchanged, or once every song has played 6 matches. Recording a match on a
+finished list is refused; undo replays all matches from scratch and reopens
+the list, so it stays the way back from a mis-tap. Data lives in one SQLite
 file, dumped daily by the `sqlite-dump` chart and snapshotted by Velero.
 
 ## Development
@@ -65,9 +79,10 @@ file, dumped daily by the `sqlite-dump` chart and snapshotted by Velero.
 `nix develop` at the repo root, then from this directory:
 
 ```
-go test ./...                 # offline suite
-cd web && npm ci && npm run build   # rebuild the embedded UI (commit dist)
+cd web && npm ci && npm run build   # build the embedded UI first
+go test ./...                       # offline suite
 ```
 
-The committed `web/dist` keeps `go test` working without node; the Dockerfile
-rebuilds it so the image never serves stale UI.
+`web/dist` is gitignored, so `go test` and `golangci-lint` need that UI build
+once; CI does it for you. The Dockerfile rebuilds the UI, so the image never
+serves a stale one.
