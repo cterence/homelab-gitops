@@ -328,7 +328,14 @@
   <section class="card">
     <div class="row between">
       <h2>Ranking</h2>
-      <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+      <div class="actions">
+        {#if list.status === 'active'}
+          <button class="btn primary" on:click={rank}>Continue ranking</button>
+        {:else if list.status !== 'done' && songs.length >= 2}
+          <button class="btn primary" on:click={rank}>Start ranking</button>
+        {/if}
+        <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+      </div>
     </div>
 
     {#if ranking.length}
@@ -355,16 +362,6 @@
       <p class="muted">Fill the candidate pool below first, then play matches to build a ranking.</p>
     {:else}
       <p class="muted">Play some matches to build a ranking.</p>
-    {/if}
-
-    {#if list.status === 'active'}
-      <div class="cta">
-        <button class="btn primary" on:click={rank}>Continue ranking</button>
-      </div>
-    {:else if list.status !== 'done' && songs.length >= 2}
-      <div class="cta">
-        <button class="btn primary" on:click={rank}>Start ranking</button>
-      </div>
     {/if}
 
     {#if list.matches > 0}
@@ -629,10 +626,11 @@
     font-weight: 600;
     margin-bottom: 14px;
   }
-  .cta {
+  .actions {
     display: flex;
-    justify-content: center;
-    margin-top: 18px;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
   .situational {
     display: flex;
