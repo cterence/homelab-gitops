@@ -499,6 +499,12 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(tracks) == 0 {
+		writeError(w, http.StatusUnprocessableEntity, "stats source returned no tracks")
+
+		return
+	}
+
 	var songs []Song
 
 	skipped := 0

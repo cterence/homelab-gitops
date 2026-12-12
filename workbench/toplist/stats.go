@@ -46,8 +46,9 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 	var out []TopTrack
 
 	for page := 1; len(out) < limit; page++ {
+		// without an explicit period the deployed server returns an empty chart
 		u := strings.TrimSuffix(base, "/") +
-			"/apis/web/v1/top/tracks?limit=50&page=" + strconv.Itoa(page)
+			"/apis/web/v1/top/tracks?limit=50&page=" + strconv.Itoa(page) + "&period=all_time"
 
 		body, status, err := httpGet(ctx, hc, u, map[string]string{"Authorization": "Token " + apiKey})
 		if err != nil {

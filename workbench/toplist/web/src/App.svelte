@@ -38,7 +38,7 @@
 {:else if !authed}
   <Login on:login={() => (authed = true)} />
 {:else if view === 'match' && list}
-  <Match {list} onExit={() => (view = 'list')} on:finished={() => (view = 'list')} />
+  <Match {list} on:exit={() => (view = 'list')} on:finished={() => (view = 'list')} />
 {:else}
   <nav>
     <div class="wrap inner">
