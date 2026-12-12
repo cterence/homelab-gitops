@@ -1,0 +1,757 @@
+<script>
+  import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
+  import { Check, Equal, SkipForward, Undo2, X } from 'lucide-svelte'
+  import { api } from './api.js'
+
+  const dispatch = createEventDispatcher()
+
+  export let list
+
+  let left = null
+  let right = null
+  let playing = null // 'left' | 'right'
+  let busy = false
+  let swapping = false
+  let err = ''
+  let matches = list.matches || 0
+  let streak = list.stable_streak || 0
+
+  // the equalizer reflects the playing side's real state
+  let pausedNow = true
+  let winningSide = null
+  let audioBlocked = false
+
+  // two decks of audio elements: the active one plays the current pair,
+  // the idle one loads the next pair silently so the audible handoff is a
+  // crossfade and never a cut
+  const decks = [{ left: null, right: null }, { left: null, right: null }]
+  const els = [[null, null], [null, null]] // els[deck][0=left, 1=right]
+  let activeDeck = 0
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+  function playingEl() {
+    if (playing !== 'left' && playing !== 'right') return null
+
+    return els[activeDeck][playing === 'left' ? 0 : 1]
+  }
+
+  function syncPaused() {
+    const el = playingEl()
+    pausedNow = el ? el.paused : true
+  }
+
+  // prefetched songs held as object URLs: instant play, instant seek
+  const blobCache = new Map()
+  const BLOB_CACHE_MAX = 6
+
+  // the server peeks the next pair when a result is recorded; its blobs
+  // download while the current match plays so the advance is instant
+  let peek = null
+
+  // the browser caches art responses (immutable, 24h); pulling the image
+  // ahead of the swap keeps the handoff free of blank covers
+  function warmArt(song) {
+    if (song?.art) {
+      const img = new Image()
+      img.src = song.art
+    }
+  }
+
+  async function prefetch(song) {
+    if (!song || blobCache.has(song.id)) return
+
+    try {
+      const res = await fetch(`/api/audio/${song.id}?start=0`)
+      if (!res.ok) return
+
+      const blob = await res.blob()
+      if (blob.size < 1024) return
+
+      const url = URL.createObjectURL(blob)
+      blobCache.set(song.id, url)
+
+      const inUse = new Set([peek?.left?.id, peek?.right?.id])
+      for (const deck of decks) {
+        inUse.add(deck.left?.id)
+        inUse.add(deck.right?.id)
+      }
+      for (const [id, u] of blobCache) {
+        if (blobCache.size <= BLOB_CACHE_MAX) break
+        if (!inUse.has(id)) {
+          blobCache.delete(id)
+          URL.revokeObjectURL(u)
+        }
+      }
+    } catch {
+      // prefetch failed; streaming from the proxy still works
+    }
+  }
+
+  onMount(async () => {
+    addEventListener('keydown', onKey)
+    drawRaf = requestAnimationFrame(drawStrings)
+    await loadMatch()
+  })
+
+  onDestroy(() => {
+    removeEventListener('keydown', onKey)
+    cancelAnimationFrame(drawRaf)
+    audioCtx?.close().catch(() => {})
+  })
+
+  // mid-song start; a cached blob plays instantly, otherwise stream
+  function withSrc(song) {
+    const s = { ...song }
+    const dur = s.duration_ms / 1000
+    // random cue in the 25-75% window so repeats never start the same
+    s.startSec = dur > 30 ? dur * (0.25 + Math.random() * 0.5) : 0
+    s.src = blobCache.has(s.id) ? blobCache.get(s.id) : `/api/audio/${s.id}?start=${s.startSec.toFixed(1)}`
+
+    return s
+  }
+
+  // Jellyfin direct play ignores the server-side start offset and sends the
+  // whole file; seek to the stored start then. Transcoded streams (shorter
+  // than the song) are already offset server-side and are left alone. The
+  // seek retries on canplay in case the loadedmetadata one did not stick.
+  function seekToStart(e, song) {
+    const el = e.target
+    if (!song || song.didSeek || !song.startSec || el.duration === 0) return
+    const full = song.duration_ms / 1000
+    if (el.duration < full - 5) return
+    el.currentTime = song.startSec
+    song.didSeek = true
+  }
+
+  function pauseAll() {
+    for (const pair of els) {
+      for (const el of pair) el?.pause()
+    }
+    playing = null
+  }
+
+  const FADE_MS = 280
+  let fadeRaf = 0
+
+  // ramp every element's volume toward the selected deck side (null = silence)
+  function crossfade(deckIdx, side) {
+    cancelAnimationFrame(fadeRaf)
+    const start = performance.now()
+    const from = els.map((pair) => pair.map((el) => el?.volume ?? 0))
+    const step = () => {
+      const t = Math.min(1, (performance.now() - start) / FADE_MS)
+      for (let d = 0; d < els.length; d++) {
+        for (let s = 0; s < 2; s++) {
+          const el = els[d][s]
+          if (!el) continue
+          const on = d === deckIdx && ((s === 0 && side === 'left') || (s === 1 && side === 'right'))
+          el.volume = on ? from[d][s] + (1 - from[d][s]) * t : from[d][s] * (1 - t)
+        }
+      }
+      if (t < 1) fadeRaf = requestAnimationFrame(step)
+    }
+    fadeRaf = requestAnimationFrame(step)
+  }
+
+  function playSide(side) {
+    for (const el of els[activeDeck]) {
+      el.play()
+        .then(() => { audioBlocked = false })
+        .catch((why) => {
+          // fresh page load: the browser blocks audio until a user gesture
+          if (why?.name === 'NotAllowedError') audioBlocked = true
+          console.warn('play blocked:', why.name)
+        })
+    }
+    playing = side
+    crossfade(activeDeck, side)
+    // the string reads the live signal; build the graph inside the gesture,
+    // a suspended context would silence playback entirely
+    ensureAudioGraph()
+  }
+
+  // autoplay was refused on load: the first tap is the gesture that unlocks audio
+  function startAudio() {
+    playSide(playing || 'left')
+  }
+
+  // real waveform: the playing side's audio drives its string
+  let audioCtx = null
+  const analysers = new Map()
+  const waveBuf = new Uint8Array(1024)
+  let leftPath = null
+  let rightPath = null
+  let drawRaf = 0
+
+  function ensureAudioGraph() {
+    if (!audioCtx) audioCtx = new AudioContext()
+
+    for (const pair of els) {
+      for (const el of pair) {
+        if (!el || analysers.has(el)) continue
+        const src = audioCtx.createMediaElementSource(el)
+        const an = audioCtx.createAnalyser()
+        an.fftSize = waveBuf.length
+        src.connect(an).connect(audioCtx.destination)
+        analysers.set(el, an)
+      }
+    }
+
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+  }
+
+  function drawStrings() {
+    drawRaf = requestAnimationFrame(drawStrings)
+    for (const [side, path, idx] of [['left', leftPath, 0], ['right', rightPath, 1]]) {
+      if (!path) continue
+      const el = els[activeDeck][idx]
+      if (playing === side && !pausedNow && audioCtx && el && analysers.has(el)) {
+        analysers.get(el).getByteTimeDomainData(waveBuf)
+        const N = 64
+        let d = ''
+        for (let i = 0; i < N; i++) {
+          const v = waveBuf[Math.floor((i * waveBuf.length) / N)] / 128 - 1
+          d += (i === 0 ? 'M' : 'L') + ((i * 120) / (N - 1)).toFixed(1) + ',' + Math.max(1, Math.min(19, 10 - v * 16)).toFixed(1)
+        }
+        path.setAttribute('d', d)
+      } else {
+        path.setAttribute('d', 'M0,10 L120,10')
+      }
+    }
+  }
+
+  // resolves when the element can actually emit sound; a slow stream must
+  // not block the handoff forever
+  function playReady(el) {
+    return new Promise((resolve) => {
+      let done = false
+
+      const finish = () => {
+        if (done) return
+        done = true
+        el.removeEventListener('canplay', finish)
+        clearTimeout(timer)
+        resolve()
+      }
+
+      if (el.readyState >= 3) {
+        finish()
+
+        return
+      }
+
+      el.addEventListener('canplay', finish)
+      const timer = setTimeout(finish, 2000)
+    })
+  }
+
+  async function loadMatch(avoidPair = null) {
+    err = ''
+    let m = peek
+    peek = null
+    if (!m) {
+      const params = new URLSearchParams()
+      if (avoidPair) params.set('avoid', avoidPair.join(','))
+      const q = params.toString()
+      try {
+        m = await api(`/api/lists/${list.id}/match${q ? '?' + q : ''}`)
+      } catch (e) {
+        err = e.message
+
+        return
+      }
+    }
+    warmArt(m.left)
+    warmArt(m.right)
+    await presentPair(m)
+  }
+
+  async function presentPair(m) {
+    const next = left === null ? activeDeck : 1 - activeDeck
+    const oldDeck = activeDeck
+
+    // build the pair on the idle deck: blob copy when cached, stream otherwise
+    decks[next] = { left: withSrc(m.left), right: withSrc(m.right) }
+    await tick() // flush the new srcs into the idle deck's elements
+
+    const elL = els[next][0]
+    const elR = els[next][1]
+    elL.volume = 0
+    elR.volume = 0
+    ensureAudioGraph()
+
+    for (const el of [elL, elR]) {
+      el.play()
+        .then(() => { audioBlocked = false })
+        .catch((why) => {
+          if (why?.name === 'NotAllowedError') audioBlocked = true
+          console.warn('play blocked:', why.name)
+        })
+    }
+
+    // the old pair keeps playing until the new one can actually start
+    await Promise.all([playReady(elL), playReady(elR)])
+
+    swapping = true
+    await sleep(FADE_MS) // covers fade out over the still-playing old pair
+    left = decks[next].left
+    right = decks[next].right
+    activeDeck = next
+    playing = Math.random() < 0.5 ? 'left' : 'right'
+    pausedNow = false
+    swapping = false
+    crossfade(next, playing)
+
+    if (oldDeck !== next) {
+      setTimeout(() => {
+        if (activeDeck === next) {
+          for (const el of els[oldDeck]) el?.pause()
+        }
+      }, FADE_MS + 150)
+    }
+
+    prefetch(left)
+    prefetch(right)
+  }
+
+  async function choose(side) {
+    if (busy || !left || !right) return
+    busy = true
+    const winner = side === 'tie' ? 0 : side === 'left' ? left.id : right.id
+    let res
+    try {
+      res = await api(`/api/lists/${list.id}/match`, {
+        method: 'POST',
+        body: { left: left.id, right: right.id, winner },
+      })
+    } catch (e) {
+      err = e.message
+      busy = false
+      return
+    }
+    matches = res.matches
+    streak = res.stable_streak
+    if (res.done) {
+      pauseAll()
+      dispatch('finished')
+      busy = false
+      return
+    }
+    // warm the peeked pair while the win flourish plays
+    peek = res.next || null
+    if (peek) {
+      prefetch(peek.left)
+      prefetch(peek.right)
+      warmArt(peek.left)
+      warmArt(peek.right)
+    }
+    winningSide = side
+    await Promise.all([loadMatch([left.id, right.id]), sleep(side === 'tie' ? 400 : 500)])
+    winningSide = null
+    busy = false
+  }
+
+  async function skip() {
+    if (busy || !left) return
+    busy = true
+    await loadMatch([left.id, right.id])
+    busy = false
+  }
+
+  async function undo() {
+    if (busy) return
+    busy = true
+    peek = null // the peek belongs to a timeline we are stepping back from
+    try {
+      // the server returns the dropped pair so the same match shows again
+      const res = await api(`/api/lists/${list.id}/undo`, { method: 'POST' })
+      matches = Math.max(0, matches - 1)
+      streak = 0
+      if (res?.left?.id && res?.right?.id) {
+        pauseAll()
+        const next = 1 - activeDeck
+        decks[next] = { left: withSrc(res.left), right: withSrc(res.right) }
+        await tick()
+        els[next][0].volume = 0
+        els[next][1].volume = 0
+        swapping = true
+        await sleep(FADE_MS)
+        activeDeck = next
+        left = decks[next].left
+        right = decks[next].right
+        playing = null
+        pausedNow = true
+        swapping = false
+        prefetch(left)
+        prefetch(right)
+      } else {
+        await loadMatch()
+      }
+    } catch (e) {
+      err = e.message
+    }
+    swapping = false
+    busy = false
+  }
+
+  let armedFinish = false
+  let armTimer = null
+
+  function finishNow() {
+    if (!armedFinish) {
+      armedFinish = true
+      clearTimeout(armTimer)
+      armTimer = setTimeout(() => (armedFinish = false), 4000)
+
+      return
+    }
+
+    clearTimeout(armTimer)
+    armedFinish = false
+    api(`/api/lists/${list.id}/finish`, { method: 'POST' }).then(() => {
+      pauseAll()
+      dispatch('finished')
+    })
+  }
+
+  // space pauses the playing side, resumes it, or plays the suggested side
+  function togglePause() {
+    const el = playingEl()
+    if (el && !el.paused) {
+      // park both together so they stay in sync
+      for (const e of els[activeDeck]) e?.pause()
+
+      return
+    }
+    if (el) {
+      for (const e of els[activeDeck]) e?.play().catch(() => {})
+
+      return
+    }
+    playSide('left')
+  }
+
+  function onKey(e) {
+    if (e.target.tagName === 'INPUT') return
+    switch (e.key) {
+      case 'ArrowLeft':
+        tapSide('left')
+        break
+      case 'ArrowRight':
+        tapSide('right')
+        break
+      case ' ':
+        e.preventDefault()
+        togglePause()
+        break
+      case 's': case 'S': skip(); break
+      case 't': case 'T': choose('tie'); break
+      case 'u': case 'U': undo(); break
+      case 'Escape': pauseAll(); dispatch('exit'); break
+    }
+  }
+
+  // tap (or arrow) plays a side; tapping the playing side chooses the winner
+  function tapSide(side) {
+    if (playing === side) {
+      // a paused side resumes instead of being chosen
+      pausedNow ? togglePause() : choose(side)
+    } else {
+      playSide(side)
+    }
+  }
+</script>
+
+<div class="match">
+  <header>
+    <button class="muted" on:click={() => { pauseAll(); dispatch('exit') }} title="Exit (Esc)" aria-label="Exit">
+      <X size={24} />
+    </button>
+    <span class="muted">{list.name} · match {matches + 1}{#if list.status === 'active'}{' '}· stable {streak}/{list.stable_limit}{/if}</span>
+    <span class="controls">
+      <button class="btn small" on:click={undo} title="Undo last match (U)" aria-label="Undo">
+        <Undo2 size={24} />
+      </button>
+      <button class="btn small" on:click={() => choose('tie')} title="Tie (T)" aria-label="Tie">
+        <Equal size={24} />
+      </button>
+      <button class="btn small" on:click={skip} title="Skip (S)" aria-label="Skip">
+        <SkipForward size={24} />
+      </button>
+      <button class="btn small" class:danger={armedFinish} class:pulse={armedFinish} on:click={finishNow} title={armedFinish ? 'Lock it in' : 'Finish'} aria-label="Finish">
+        <Check size={24} />
+      </button>
+    </span>
+  </header>
+
+  <main class:swapping>
+    {#if !left}
+      <div class="loading" role="status" aria-label="Loading first match">
+        <span class="spinner"></span>
+      </div>
+    {:else}
+      <button
+        class="half"
+        class:dim={playing === 'right'}
+        class:live={playing === 'left' && !pausedNow}
+        class:win={winningSide === 'left' || winningSide === 'tie'}
+        on:click={() => tapSide('left')}
+        aria-label={left ? `Play ${left.title}` : 'Play left song'}
+      >
+        {#if left}
+          <img src={left.art} alt={left.album} />
+          <div class="meta">
+            <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
+          </div>
+          <svg class="string" class:wave={playing === 'left' && !pausedNow} viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true">
+            <path bind:this={leftPath} d="M0,10 L120,10" />
+          </svg>
+        {/if}
+      </button>
+      <button
+        class="half"
+        class:dim={playing === 'left'}
+        class:live={playing === 'right' && !pausedNow}
+        class:win={winningSide === 'right' || winningSide === 'tie'}
+        on:click={() => tapSide('right')}
+        aria-label={right ? `Play ${right.title}` : 'Play right song'}
+      >
+        {#if right}
+          <img src={right.art} alt={right.album} />
+          <div class="meta">
+            <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
+          </div>
+          <svg class="string" class:wave={playing === 'right' && !pausedNow} viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true">
+            <path bind:this={rightPath} d="M0,10 L120,10" />
+          </svg>
+        {/if}
+      </button>
+    {/if}
+  </main>
+
+  {#if audioBlocked}
+    <button class="btn primary unmute" on:click={startAudio}>▶ Tap to start audio</button>
+  {/if}
+
+  {#each [0, 1] as d}
+    <audio
+      bind:this={els[d][0]}
+      src={decks[d].left?.src}
+      preload="none"
+      on:loadedmetadata={(e) => seekToStart(e, decks[d].left)}
+      on:canplay={(e) => seekToStart(e, decks[d].left)}
+      on:play={syncPaused}
+      on:pause={syncPaused}
+      on:ended={syncPaused}
+    />
+    <audio
+      bind:this={els[d][1]}
+      src={decks[d].right?.src}
+      preload="none"
+      on:loadedmetadata={(e) => seekToStart(e, decks[d].right)}
+      on:canplay={(e) => seekToStart(e, decks[d].right)}
+      on:play={syncPaused}
+      on:pause={syncPaused}
+      on:ended={syncPaused}
+    />
+  {/each}
+
+  <footer>
+    <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
+    <p class="error">{err}</p>
+  </footer>
+</div>
+
+<style>
+  .match {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    font-size: 14px;
+  }
+  header button {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  header > button {
+    justify-self: start;
+  }
+  .controls {
+    display: flex;
+    gap: 8px;
+    justify-self: end;
+  }
+  .small {
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  .btn.pulse {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  main {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    transition: opacity 0.28s ease;
+  }
+  main.swapping {
+    opacity: 0;
+  }
+  .loading {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .spinner {
+    width: 36px;
+    height: 36px;
+    border: 3px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin {
+    to { transform: rotate(1turn); }
+  }
+  .unmute {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 30;
+    font-size: 16px;
+    padding: 14px 24px;
+    border-radius: 999px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  }
+  .half {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    transition:
+      opacity 0.6s ease,
+      filter 0.6s ease;
+  }
+  .half.dim {
+    opacity: 0.45;
+    filter: saturate(0.75);
+  }
+  .half.live {
+    animation: breathe 3s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% {
+      filter: brightness(1);
+    }
+    50% {
+      filter: brightness(1.14);
+    }
+  }
+  .half img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.4s ease;
+  }
+  .half:hover img {
+    transform: scale(1.02);
+  }
+  .meta {
+    position: absolute;
+    inset: auto 0 0 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 48px 20px 20px;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+    text-align: left;
+  }
+  .names {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .names strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 17px;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+  .string {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 16px;
+    opacity: 0.4;
+    transition: opacity 0.3s ease;
+  }
+  .string.wave {
+    opacity: 1;
+  }
+  .string path {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+  }
+  .half.win img {
+    animation: winglow 0.5s ease;
+  }
+  .half.win::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 3px solid var(--accent);
+    animation: winring 0.5s ease forwards;
+  }
+  @keyframes winglow {
+    0%, 100% { transform: scale(1); }
+    30% { transform: scale(1.05); filter: brightness(1.3); }
+  }
+  @keyframes winring {
+    0% { opacity: 0.9; }
+    100% { opacity: 0; }
+  }
+  footer {
+    padding: 8px 16px 12px;
+    text-align: center;
+  }
+  .hint,
+  .error {
+    margin: 0;
+    font-size: 13px;
+  }
+  audio {
+    display: none;
+  }
+  @media (max-width: 640px) {
+    main {
+      flex-direction: column;
+    }
+    .half:first-child {
+      border-bottom: 2px solid var(--bg);
+    }
+  }
+</style>
