@@ -105,18 +105,37 @@
     playing = null
   }
 
+  const FADE_MS = 280
+  let fadeRaf = 0
+
+  // ramp both sides' volume toward the selected side (null = both silent)
+  function crossfade(side) {
+    cancelAnimationFrame(fadeRaf)
+    const start = performance.now()
+    const fromL = leftEl?.volume ?? 0
+    const fromR = rightEl?.volume ?? 0
+    const step = () => {
+      const t = Math.min(1, (performance.now() - start) / FADE_MS)
+      if (leftEl) leftEl.volume = side === 'left' ? fromL + (1 - fromL) * t : fromL * (1 - t)
+      if (rightEl) rightEl.volume = side === 'right' ? fromR + (1 - fromR) * t : fromR * (1 - t)
+      if (t < 1) fadeRaf = requestAnimationFrame(step)
+    }
+    fadeRaf = requestAnimationFrame(step)
+  }
+
   function playSide(side) {
-    // both sides run at once; only the chosen one is unmuted, so a switch
-    // never stops and restarts a song
+    // both sides run at once; volume crossfades so a switch never cuts hard
     leftEl?.play().catch((why) => console.warn('play blocked:', why.name))
     rightEl?.play().catch((why) => console.warn('play blocked:', why.name))
     playing = side
     hintSide = null
+    crossfade(side)
   }
 
   async function loadMatch(avoidPair = null) {
     err = ''
     swapping = true
+    crossfade(null) // the audible side fades down with the visual fade
     const fadeOut = sleep(280)
     const params = new URLSearchParams()
     if (avoidPair) params.set('avoid', avoidPair.join(','))
@@ -350,7 +369,6 @@
 
   <audio
     bind:this={leftEl}
-    muted={playing !== 'left'}
     src={left?.src}
     preload="none"
     on:loadedmetadata={(e) => seekToStart(e, left)}
@@ -361,7 +379,6 @@
   />
   <audio
     bind:this={rightEl}
-    muted={playing !== 'right'}
     src={right?.src}
     preload="none"
     on:loadedmetadata={(e) => seekToStart(e, right)}
