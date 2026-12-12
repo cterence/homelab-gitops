@@ -13,6 +13,7 @@
   let playing = null // 'left' | 'right'
   let hintSide = null // side suggested to play first
   let busy = false
+  let swapping = false
   let err = ''
   let matches = list.matches || 0
   let streak = list.stable_streak || 0
@@ -117,16 +118,21 @@
 
   async function loadMatch(avoidPair = null) {
     err = ''
+    swapping = true
+    const fadeOut = sleep(280)
     const params = new URLSearchParams()
     if (avoidPair) params.set('avoid', avoidPair.join(','))
     const q = params.toString()
     let m
     try {
-      m = await api(`/api/lists/${list.id}/match${q ? '?' + q : ''}`)
+      // the pair swaps behind the fade, so the change is not a hard cut
+      ;[m] = await Promise.all([api(`/api/lists/${list.id}/match${q ? '?' + q : ''}`), fadeOut])
     } catch (e) {
       err = e.message
+      swapping = false
       return
     }
+    swapping = false
 
     // every match is a freshly randomized pair
     left = { ...m.left }
@@ -196,11 +202,14 @@
       streak = 0
       pauseAll()
       if (res?.left?.id && res?.right?.id) {
+        swapping = true
+        await sleep(280)
         left = { ...res.left }
         right = { ...res.right }
         left.src = srcFor(left)
         right.src = srcFor(right)
         hintSide = null
+        swapping = false
         useCached()
         prefetch(left)
         prefetch(right)
@@ -210,6 +219,7 @@
     } catch (e) {
       err = e.message
     }
+    swapping = false
     busy = false
   }
 
@@ -292,7 +302,7 @@
     </span>
   </header>
 
-  <main>
+  <main class:swapping>
     <button
       class="half"
       class:dim={playing === 'right'}
@@ -373,9 +383,9 @@
     flex-direction: column;
   }
   header {
-    display: flex;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
     padding: 10px 16px;
     font-size: 14px;
@@ -383,6 +393,7 @@
   .controls {
     display: flex;
     gap: 8px;
+    justify-self: end;
   }
   .small {
     padding: 6px 12px;
@@ -392,6 +403,10 @@
     flex: 1;
     display: flex;
     min-height: 0;
+    transition: opacity 0.28s ease;
+  }
+  main.swapping {
+    opacity: 0;
   }
   .half {
     flex: 1;
