@@ -495,7 +495,7 @@ modsecurity:
         modsecurity:
           image:
             repository: docker.io/owasp/modsecurity-crs
-            tag: 4.31.0-apache-alpine-202612090212@sha256:26ff9101fcca25d0c87195dd99cee9a520eb82b3cf5feb90cb1ea8dc04a1406c
+            tag: 4.31.0-apache-alpine-202612100312@sha256:ee2653265378da77d324fd33b010e95e0a52273b38369228c404d471c488081e
           env:
             TZ: Europe/Paris
             BACKEND: http://localhost:8082
