@@ -59,6 +59,7 @@
   onDestroy(() => {
     removeEventListener('keydown', onKey)
     cancelAnimationFrame(waveRaf)
+    cancelAnimationFrame(fadeRaf)
     audioCtx?.close().catch(() => {})
   })
 
@@ -147,6 +148,35 @@
   let waveRaf = 0
   const waveBuf = new Uint8Array(1024)
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const FADE_MS = 280
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  let fadeRaf = 0
+
+  // a preview starts and stops like a match side: the volume ramps, never cuts
+  function fade(el, to) {
+    cancelAnimationFrame(fadeRaf)
+    if (reducedMotion) {
+      el.volume = to
+      return
+    }
+    const from = el.volume
+    const start = performance.now()
+    const ramp = () => {
+      const t = Math.min(1, (performance.now() - start) / FADE_MS)
+      el.volume = from + (to - from) * t
+      if (t < 1) fadeRaf = requestAnimationFrame(ramp)
+    }
+    fadeRaf = requestAnimationFrame(ramp)
+  }
+
+  function startPlayer() {
+    if (!playerEl) return
+    playerEl.volume = 0
+    playerEl
+      .play()
+      .then(() => fade(playerEl, 1))
+      .catch((why) => console.warn('play blocked:', why.name))
+  }
 
   function openPreview(i) {
     playIdx(i)
@@ -166,7 +196,7 @@
     document.querySelectorAll('.ranklist li')[i]?.scrollIntoView({ block: 'nearest' })
     previewBox?.focus()
     ensureGraph()
-    playerEl.play().catch((why) => console.warn('play blocked:', why.name))
+    startPlayer()
   }
 
   function step(delta) {
@@ -175,16 +205,31 @@
     playIdx(i)
   }
 
-  function togglePause() {
-    if (!playerEl) return
-    playerEl.paused ? playerEl.play().catch(() => {}) : playerEl.pause()
+  async function togglePause() {
+    const el = playerEl
+    if (!el) return
+    if (el.paused) {
+      startPlayer()
+
+      return
+    }
+    fade(el, 0)
+    await sleep(FADE_MS + 40)
+    if (el === playerEl) el.pause()
   }
 
-  function closePreview() {
+  async function closePreview() {
     cancelAnimationFrame(waveRaf)
-    playerEl?.pause()
-    previewSong = null
+    cancelAnimationFrame(fadeRaf)
+    const el = playerEl
     previewIdx = null
+    if (el && !el.paused) {
+      fade(el, 0)
+      // the element stays mounted during the ramp, so it must be paused after
+      await sleep(FADE_MS + 40)
+      el.pause()
+    }
+    previewSong = null
   }
 
   function ensureGraph() {
@@ -499,17 +544,18 @@
         </div>
       </div>
     </div>
-
-    <audio
-      bind:this={playerEl}
-      src={previewSong ? `/api/audio/${previewSong.id}?start=${(previewSong.cue || 0).toFixed(1)}` : null}
-      on:loadedmetadata={seekPlayer}
-      on:canplay={seekPlayer}
-      on:play={() => (pausedNow = false)}
-      on:pause={() => (pausedNow = true)}
-      on:ended={() => (pausedNow = true)}
-    ></audio>
   {/if}
+
+  <!-- one element for every preview: a recreated one loses the audio graph -->
+  <audio
+    bind:this={playerEl}
+    src={previewSong ? `/api/audio/${previewSong.id}?start=${(previewSong.cue || 0).toFixed(1)}` : null}
+    on:loadedmetadata={seekPlayer}
+    on:canplay={seekPlayer}
+    on:play={() => (pausedNow = false)}
+    on:pause={() => (pausedNow = true)}
+    on:ended={() => (pausedNow = true)}
+  ></audio>
 </div>
 
 <style>
@@ -725,6 +771,15 @@
     right: 12px;
     display: flex;
     gap: 8px;
+  }
+  /* square icon targets: .btn padding would push the glyph off centre */
+  .pcontrols .btn {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .string {
     position: absolute;

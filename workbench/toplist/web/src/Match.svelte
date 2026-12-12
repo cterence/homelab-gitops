@@ -603,8 +603,16 @@
     gap: 8px;
     justify-self: end;
   }
+  /* square icon targets: .btn and .small padding would push the glyph off centre */
+  .controls .btn {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   .small {
-    padding: 6px 12px;
     font-size: 13px;
   }
   /* the armed state must survive prefers-reduced-motion, so it also recolors */

@@ -45,6 +45,11 @@ button {
   padding: 0;
 }
 
+/* an icon inside a button is a box, not a baseline-aligned glyph */
+button svg {
+  display: block;
+}
+
 .wrap {
   max-width: 960px;
   margin: 0 auto;
