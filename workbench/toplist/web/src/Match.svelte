@@ -298,7 +298,14 @@
   </header>
 
   <main>
-    <button class="half" class.dim={playing === 'right'} class:win={winningSide === 'left' || winningSide === 'tie'} on:click={() => tapSide('left')} aria-label={left ? `Play ${left.title}` : 'Play left song'}>
+    <button
+      class="half"
+      class:dim={playing === 'right'}
+      class:live={playing === 'left' && !pausedNow}
+      class:win={winningSide === 'left' || winningSide === 'tie'}
+      on:click={() => tapSide('left')}
+      aria-label={left ? `Play ${left.title}` : 'Play left song'}
+    >
       {#if left}
         <img src={left.art} alt={left.album} />
         <div class="meta">
@@ -313,7 +320,14 @@
         </div>
       {/if}
     </button>
-    <button class="half" class.dim={playing === 'left'} class:win={winningSide === 'right' || winningSide === 'tie'} on:click={() => tapSide('right')} aria-label={right ? `Play ${right.title}` : 'Play right song'}>
+    <button
+      class="half"
+      class:dim={playing === 'left'}
+      class:live={playing === 'right' && !pausedNow}
+      class:win={winningSide === 'right' || winningSide === 'tie'}
+      on:click={() => tapSide('right')}
+      aria-label={right ? `Play ${right.title}` : 'Play right song'}
+    >
       {#if right}
         <img src={right.art} alt={right.album} />
         <div class="meta">
@@ -388,10 +402,24 @@
     flex: 1;
     position: relative;
     overflow: hidden;
-    transition: opacity 0.3s ease;
+    transition:
+      opacity 0.6s ease,
+      filter 0.6s ease;
   }
   .half.dim {
-    opacity: 0.75;
+    opacity: 0.45;
+    filter: saturate(0.75);
+  }
+  .half.live {
+    animation: breathe 3s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% {
+      filter: brightness(1);
+    }
+    50% {
+      filter: brightness(1.14);
+    }
   }
   .half img {
     position: absolute;
