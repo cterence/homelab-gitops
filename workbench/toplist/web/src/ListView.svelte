@@ -99,21 +99,6 @@
     busy = false
   }
 
-  // hand-match an unmatched track: search Jellyfin, then add the right result
-  async function findUnmatched(i) {
-    err = ''
-    const u = unmatched[i]
-    try {
-      let res = await api(`/api/jellyfin/search?q=${encodeURIComponent(u.title)}`)
-      if (!res.length && u.artist) {
-        res = await api(`/api/jellyfin/search?q=${encodeURIComponent(u.title + ' ' + u.artist)}`)
-      }
-      unmatched[i] = { ...u, results: res, searched: true }
-    } catch (e) {
-      fail(e)
-    }
-  }
-
   async function dismissUnmatched(i) {
     const u = unmatched[i]
     try {
@@ -127,12 +112,73 @@
     }
   }
 
-  async function addUnmatched(i, jfID) {
+  // hand-matching: a dialog with its own search, so the query can be fixed
+  let findIdx = null
+  let findQuery = ''
+  let findResults = []
+  let findBusy = false
+  let findErr = ''
+  let findSeq = 0
+  let findTimer = null
+  let findInput = null
+
+  async function openFind(i) {
+    const u = unmatched[i]
+    findIdx = i
+    findQuery = [u.title, u.artist].filter(Boolean).join(' ')
+    findResults = []
+    findErr = ''
+    await tick()
+    findInput?.focus()
+    findInput?.select()
+    runFind()
+  }
+
+  function closeFind() {
+    clearTimeout(findTimer)
+    findSeq++
+    findIdx = null
+    findQuery = ''
+    findResults = []
+    findErr = ''
+    findBusy = false
+  }
+
+  function queueFind() {
+    clearTimeout(findTimer)
+    findTimer = setTimeout(runFind, 300)
+  }
+
+  async function runFind() {
+    const q = findQuery.trim()
+    if (q.length < 2) {
+      findResults = []
+
+      return
+    }
+    const seq = ++findSeq
+    findBusy = true
+    try {
+      const found = await api(`/api/jellyfin/search?q=${encodeURIComponent(q)}`)
+      if (seq === findSeq) {
+        findResults = found
+        findErr = ''
+      }
+    } catch (e) {
+      if (seq === findSeq) findErr = e.message
+    }
+    if (seq === findSeq) findBusy = false
+  }
+
+  async function pickFind(jfID) {
+    const i = findIdx
+    if (i === null) return
     try {
       await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
       await dismissUnmatched(i)
+      closeFind()
     } catch (e) {
-      fail(e)
+      findErr = e.message
     }
   }
 
@@ -439,24 +485,10 @@
                 <span class="muted">{u.artist}</span>
               </span>
               <span class="row">
-                <button class="btn" on:click={() => findUnmatched(i)}>Find</button>
+                <button class="btn" on:click={() => openFind(i)}>Find</button>
                 <button class="btn danger" on:click={() => dismissUnmatched(i)} aria-label={`Dismiss ${u.title}`}>✕</button>
               </span>
             </div>
-            {#if u.searched}
-              {#if u.results.length}
-                <div class="umresults card">
-                  {#each u.results as r (r.jf_id)}
-                    <button class="result" on:click={() => addUnmatched(i, r.jf_id)}>
-                      <span>{r.title}</span>
-                      <span class="muted">{r.artist} · {r.album}</span>
-                    </button>
-                  {/each}
-                </div>
-              {:else}
-                <p class="muted umnone">Nothing found in Jellyfin.</p>
-              {/if}
-            {/if}
           {/each}
         </details>
       {/if}
@@ -556,6 +588,67 @@
     on:pause={() => (pausedNow = true)}
     on:ended={() => (pausedNow = true)}
   ></audio>
+
+  {#if findIdx !== null && unmatched[findIdx]}
+    <div
+      class="overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Find the Jellyfin match"
+      tabindex="-1"
+      on:click|self={closeFind}
+      on:keydown={(e) => e.key === 'Escape' && closeFind()}
+    >
+      <div class="card findcard">
+        <div>
+          <h2>Match a song</h2>
+          <p class="muted">
+            {unmatched[findIdx].title}{#if unmatched[findIdx].artist} · {unmatched[findIdx].artist}{/if}
+          </p>
+        </div>
+
+        <div class="field">
+          <label for="findq">Search Jellyfin</label>
+          <input
+            id="findq"
+            bind:this={findInput}
+            bind:value={findQuery}
+            on:input={queueFind}
+            placeholder="Title, artist, album…"
+          />
+        </div>
+
+        <p class="error" role="alert">{findErr}</p>
+
+        <div class="findresults">
+          {#each findResults as r (r.jf_id)}
+            <button class="result" on:click={() => pickFind(r.jf_id)}>
+              <span>{r.title}</span>
+              <span class="muted">{r.artist} · {r.album}</span>
+            </button>
+          {:else}
+            <p class="muted">
+              {findBusy ? 'Searching…' : findQuery.trim().length < 2 ? 'Type at least 2 characters.' : 'Nothing found in Jellyfin.'}
+            </p>
+          {/each}
+        </div>
+
+        <div class="row findactions">
+          <button class="btn" type="button" on:click={closeFind}>Cancel</button>
+          <button
+            class="btn danger"
+            type="button"
+            on:click={() => {
+              dismissUnmatched(findIdx)
+              closeFind()
+            }}
+          >
+            Dismiss track
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -709,13 +802,39 @@
     gap: 12px;
     padding: 6px 0;
   }
-  .umresults {
-    margin: 8px 0;
-    padding: 6px;
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20;
+    padding: 16px;
   }
-  .umnone {
-    margin: 8px 0;
-    font-size: 13px;
+  .findcard {
+    width: min(560px, 100%);
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .findcard h2 {
+    margin: 0 0 4px;
+    font-size: 16px;
+  }
+  .findcard p {
+    margin: 0;
+  }
+  .findresults {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow: auto;
+    min-height: 80px;
+  }
+  .findactions {
+    justify-content: flex-end;
   }
   .pov {
     position: fixed;
