@@ -97,20 +97,24 @@
 
   <div class="lists">
     {#each lists as l (l.id)}
-      <div class="rowcard">
-        <button class="card list" on:click={() => dispatch('open', l)}>
-          <div class="head">
-            <strong>{l.name}</strong>
-            <span class="badge {l.status}">{l.status === 'pooling' ? 'pool' : l.status === 'active' ? 'ranking' : 'done'}</span>
-          </div>
-          <span class="muted">
-            {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
-            {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
-          </span>
-        </button>
-        <button class="btn danger del" title="Delete list" on:click={() => remove(l)}>
-          {confirmingId === l.id ? 'Delete?' : '✕'}
-        </button>
+      <div
+        class="card list"
+        role="button"
+        tabindex="0"
+        on:click={() => dispatch('open', l)}
+        on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && dispatch('open', l)}
+      >
+        <div class="head">
+          <strong>{l.name}</strong>
+          <span class="badge {l.status}">{l.status === 'pooling' ? 'pool' : l.status === 'active' ? 'ranking' : 'done'}</span>
+          <button class="btn danger del" title="Delete list" on:click|stopPropagation={() => remove(l)}>
+            {confirmingId === l.id ? 'Delete?' : '✕'}
+          </button>
+        </div>
+        <span class="muted">
+          {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
+          {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
+        </span>
       </div>
     {:else}
       <p class="muted">No lists yet. Create one, pull your most-played songs, and start ranking.</p>
@@ -148,32 +152,12 @@
     grid-template-columns: 1fr 1fr;
     gap: 14px;
   }
-  .rowcard {
-    position: relative;
-  }
-  .del {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    padding: 4px 10px;
-    font-size: 13px;
-    opacity: 0.6;
-    /* the button must not move: no lift on hover, no layout shift */
-    transform: none;
-  }
-  .del:hover {
-    transform: none;
-    opacity: 1;
-  }
-  .rowcard:hover .del,
-  .del:focus-visible {
-    opacity: 1;
-  }
   .list {
     display: flex;
     flex-direction: column;
     gap: 8px;
     text-align: left;
+    cursor: pointer;
     transition:
       transform 0.15s ease,
       border-color 0.15s ease;
@@ -187,15 +171,26 @@
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-    /* the corner belongs to the delete button */
-    padding-right: 34px;
   }
   .head strong {
     min-width: 0;
+    flex: 1;
   }
   .head .badge {
     flex-shrink: 0;
     white-space: nowrap;
+  }
+  .del {
+    padding: 4px 10px;
+    font-size: 13px;
+    opacity: 0.6;
+    /* no lift, no reveal: the button keeps its place */
+    transform: none;
+  }
+  .del:hover,
+  .del:focus-visible {
+    transform: none;
+    opacity: 1;
   }
   @media (max-width: 720px) {
     .grid {
