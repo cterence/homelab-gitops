@@ -51,7 +51,7 @@
     </div>
   </nav>
   {#if view === 'lists'}
-    <Lists on:open={openList} />
+    <Lists on:open={(e) => openList(e.detail)} />
   {:else if view === 'list' && list}
     <ListView bind:list on:back={() => (view = 'lists')} on:rank={() => (view = 'match')} />
   {:else}
