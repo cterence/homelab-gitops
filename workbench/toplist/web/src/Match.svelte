@@ -19,6 +19,9 @@
 
   // the equalizer reflects the playing side's real state
   let pausedNow = true
+  let winningSide = null
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
   function syncPaused() {
     const el = playing === 'left' ? leftEl : playing === 'right' ? rightEl : null
@@ -169,9 +172,15 @@
       const loserEl = side === 'left' ? rightEl : leftEl
       loserEl?.pause()
       if (playing !== side) playSide(side)
-      await loadMatch(winner, side, [left.id, right.id])
+
+      // small win flourish, overlapped with the next-match fetch
+      winningSide = side
+      await Promise.all([loadMatch(winner, side, [left.id, right.id]), sleep(500)])
+      winningSide = null
     } else {
-      await loadMatch(0, null, [left.id, right.id])
+      winningSide = 'tie'
+      await Promise.all([loadMatch(0, null, [left.id, right.id]), sleep(400)])
+      winningSide = null
     }
     busy = false
   }
@@ -271,7 +280,7 @@
   </header>
 
   <main>
-    <button class="half" class.dim={playing === 'right'} on:click={() => tapSide('left')} aria-label={left ? `Play ${left.title}` : 'Play left song'}>
+    <button class="half" class.dim={playing === 'right'} class:win={winningSide === 'left' || winningSide === 'tie'} on:click={() => tapSide('left')} aria-label={left ? `Play ${left.title}` : 'Play left song'}>
       {#if left}
         <img src={left.art} alt={left.album} />
         <div class="meta">
@@ -286,7 +295,7 @@
         </div>
       {/if}
     </button>
-    <button class="half" class.dim={playing === 'left'} on:click={() => tapSide('right')} aria-label={right ? `Play ${right.title}` : 'Play right song'}>
+    <button class="half" class.dim={playing === 'left'} class:win={winningSide === 'right' || winningSide === 'tie'} on:click={() => tapSide('right')} aria-label={right ? `Play ${right.title}` : 'Play right song'}>
       {#if right}
         <img src={right.art} alt={right.album} />
         <div class="meta">
@@ -430,6 +439,24 @@
     animation-play-state: paused;
     transform: scaleY(0.35);
     opacity: 0.5;
+  }
+  .half.win img {
+    animation: winglow 0.5s ease;
+  }
+  .half.win::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 3px solid var(--accent);
+    animation: winring 0.5s ease forwards;
+  }
+  @keyframes winglow {
+    0%, 100% { transform: scale(1); }
+    30% { transform: scale(1.05); filter: brightness(1.3); }
+  }
+  @keyframes winring {
+    0% { opacity: 0.9; }
+    100% { opacity: 0; }
   }
   footer {
     padding: 8px 16px 12px;
