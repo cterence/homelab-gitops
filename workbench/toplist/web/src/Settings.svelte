@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, onMount } from 'svelte'
+  import { ArrowRight } from '@lucide/svelte'
   import { api } from './api.js'
 
   let settings = null
@@ -283,17 +284,25 @@
     {#if pinsErr}<p class="error" role="alert">{pinsErr}</p>{/if}
     {#each pins as p (p.title + '\u0000' + p.artist)}
       <div class="pinrow">
-        <span class="titles">
-          <span>{p.title || 'Untitled'}</span>
-          <span class="muted">{p.artist}</span>
+        <div class="pin">
+          <span class="pinlabel">Chart</span>
+          <span class="titles">
+            <span>{p.title || 'Untitled'}</span>
+            <span class="muted">{p.artist}</span>
+          </span>
+        </div>
+        <span class="arrow" aria-hidden="true"><ArrowRight size={16} /></span>
+        <div class="pin">
+          <span class="pinlabel">In Jellyfin</span>
           {#if p.matched_title}
-            <span class="muted target">
-              {p.matched_title} · {p.matched_artist}{#if p.matched_album} · {p.matched_album}{/if}
+            <span class="titles">
+              <span>{p.matched_title}</span>
+              <span class="muted">{p.matched_artist}{#if p.matched_album} · {p.matched_album}{/if}</span>
             </span>
           {:else}
-            <span class="muted target">target unavailable</span>
+            <span class="muted unavailable">Item unavailable</span>
           {/if}
-        </span>
+        </div>
         <button
           class="btn danger"
           on:click={() => dropPin(p)}
@@ -351,9 +360,21 @@
   .pinrow {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: 14px;
     flex-wrap: wrap;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  .pin {
+    flex: 1;
+    min-width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pinlabel {
+    font-size: 12px;
+    color: var(--muted);
   }
   .pinrow .titles {
     display: flex;
@@ -361,8 +382,21 @@
     gap: 2px;
     min-width: 0;
   }
-  .pinrow .target {
+  .pinrow .titles span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pinrow .unavailable {
     font-size: 14px;
+  }
+  .arrow {
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .pinrow .btn {
+    flex-shrink: 0;
+    margin-left: auto;
   }
   .qc {
     display: flex;
