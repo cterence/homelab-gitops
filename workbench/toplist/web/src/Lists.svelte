@@ -250,7 +250,7 @@
   .head {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
   }
   .open {
@@ -278,16 +278,24 @@
     flex-shrink: 0;
     white-space: nowrap;
   }
+  /* a quiet ghost: the 44px target stays, the grey box goes */
   .del {
+    flex-shrink: 0;
     min-width: 44px;
     min-height: 44px;
-    padding: 4px 10px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     font-size: 13px;
-    opacity: 0.75;
+    color: var(--muted);
+    background: transparent;
+    border-color: transparent;
   }
   .del:hover,
   .del:focus-visible {
-    opacity: 1;
+    color: #f08c7a;
+    background: transparent;
   }
   @media (max-width: 720px) {
     .grid {
