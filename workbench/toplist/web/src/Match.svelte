@@ -20,6 +20,7 @@
 
   // the equalizer reflects the playing side's real state
   let pausedNow = true
+  let pausing = false
   let winningSide = null
   let audioBlocked = false
 
@@ -40,6 +41,9 @@
   }
 
   function syncPaused() {
+    // the audio still reports playing while a pause fades out
+    if (pausing) return
+
     const el = playingEl()
     pausedNow = el ? el.paused : true
   }
@@ -100,6 +104,8 @@
   onDestroy(() => {
     removeEventListener('keydown', onKey)
     cancelAnimationFrame(drawRaf)
+    cancelAnimationFrame(fadeRaf)
+    clearTimeout(pauseTimer)
     audioCtx?.close().catch(() => {})
   })
 
@@ -397,21 +403,40 @@
     busy = false
   }
 
-  // space pauses the playing side, resumes it, or plays the suggested side
+  // space pauses the playing side, resumes it, or plays the suggested side.
+  // Every transition ramps: a hard cut is the one thing the ear notices.
   function togglePause() {
     const el = playingEl()
     if (el && !el.paused) {
-      // park both together so they stay in sync
-      for (const e of els[activeDeck]) e?.pause()
+      fadeToSilence()
+      // a tap during the fade must resume, not pick a winner
+      pausing = true
+      pausedNow = true
+
+      // park both together so they stay in sync, once they are quiet
+      pauseTimer = setTimeout(() => {
+        for (const e of els[activeDeck]) e?.pause()
+
+        pausing = false
+      }, FADE_MS)
 
       return
     }
+    clearTimeout(pauseTimer)
+    pausing = false
+
     if (el) {
-      for (const e of els[activeDeck]) e?.play().catch(() => {})
+      playSide(playing)
 
       return
     }
     playSide('left')
+  }
+
+  let pauseTimer = 0
+
+  function fadeToSilence() {
+    crossfade(-1, playing)
   }
 
   function onKey(e) {

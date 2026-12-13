@@ -490,13 +490,7 @@
     <h1>{list.name}</h1>
     <p class="muted">
       <span class="badge {list.status}">{statusLabel(list.status)}</span>
-      {meta(
-        list.source,
-        `top ${list.top_n}`,
-        `${list.songs} songs`,
-        `${list.matches} matches`,
-        list.status === 'active' ? `stable for ${list.stable_streak}/${list.stable_limit} matches` : '',
-      )}
+      {meta(list.source, `${songs.length} songs`, `${list.matches} matches`)}
     </p>
   </header>
 
@@ -520,6 +514,15 @@
         <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
       </div>
     </div>
+
+    {#if list.status === 'active'}
+      <p class="muted goal">
+        {meta(
+          `Top ${list.top_n} unchanged for ${list.stable_limit} matches finishes the list`,
+          `${list.stable_streak}/${list.stable_limit}`,
+        )}
+      </p>
+    {/if}
 
     {#if !rankedYet && ranked.length}
       <p class="muted">Play some matches to build a ranking. The pool is listed as pulled.</p>
@@ -924,6 +927,11 @@
   }
   .stats {
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .goal {
+    font-size: 13px;
+    margin-top: 8px;
     font-variant-numeric: tabular-nums;
   }
   summary {
