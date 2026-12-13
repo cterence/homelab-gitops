@@ -966,8 +966,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		if seen[m.song.JfID] {
 			duplicate++
 
-			// report it anyway: the pool is one short, and a hand match is the
-			// only way to say which item that entry actually means
+			// reported, not dropped: the chart may mean another recording of it
 			if m.from != nil {
 				dup := *m.from
 				dup.Reason = "duplicate"

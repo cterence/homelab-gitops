@@ -582,7 +582,7 @@
         {meta(
           'Candidate pool',
           `${songs.length} songs`,
-          unmatched.length ? `${unmatched.length} to resolve` : '',
+          unmatched.length ? `${unmatched.length} unmatched` : '',
           list.status === 'active' ? 'frozen' : '',
         )}
       </summary>
@@ -591,8 +591,8 @@
         <details class="umblock">
           <summary>
             {meta(
+              'Not in the pool',
               unmatched.length === 1 ? '1 chart entry' : `${unmatched.length} chart entries`,
-              'from the last pull to resolve',
             )}
           </summary>
           {#each unmatched as u (u.id)}
@@ -600,11 +600,17 @@
               <span class="titles">
                 <span>{u.title || 'Untitled'}</span>
                 <span class="muted">
-                  {meta(u.artist, u.album, u.reason === 'duplicate' ? 'already pooled' : '')}
+                  {meta(
+                    u.artist,
+                    u.album,
+                    u.reason === 'duplicate' ? 'same item as a pooled song' : '',
+                  )}
                 </span>
               </span>
               <span class="row">
-                <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
+                <button class="btn" on:click={() => openFindUnmatched(u)}>
+                  {u.reason === 'duplicate' ? 'Change' : 'Find'}
+                </button>
                 <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
               </span>
             </div>
