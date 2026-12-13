@@ -1,4 +1,4 @@
-const CACHE = 'toplist-v3'
+const CACHE = 'toplist-v4'
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.add('/')))

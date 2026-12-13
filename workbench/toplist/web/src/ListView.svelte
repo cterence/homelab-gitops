@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-svelte'
+  import { Pause, Play, Search, SkipBack, SkipForward, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { meta, statusLabel, trackLabel } from './labels.js'
   import { needsSeek } from './playback.js'
@@ -492,9 +492,11 @@
   <header>
     <button class="muted back" on:click={() => dispatch('back')}>&larr; Toplists</button>
     <h1>{list.name}</h1>
-    <p class="muted">
+    <p class="muted facts">
       <span class="badge {list.status}">{statusLabel(list.status)}</span>
-      {meta(list.source, `${songs.length} songs`, `${list.matches} matches`)}
+      <span>{list.source}</span>
+      <span>{songs.length} songs</span>
+      <span>{list.matches} matches</span>
     </p>
   </header>
 
@@ -521,10 +523,8 @@
 
     {#if list.status === 'active'}
       <p class="muted goal">
-        {meta(
-          `Top ${list.top_n} unchanged for ${list.stable_limit} matches finishes the list`,
-          `${list.stable_streak}/${list.stable_limit}`,
-        )}
+        Top {list.top_n} unchanged for {list.stable_limit} matches finishes the list
+        <span class="count">{list.stable_streak}/{list.stable_limit}</span>
       </p>
     {/if}
 
@@ -548,7 +548,9 @@
                 <span class="muted">{s.artist}</span>
               </span>
               <span class="muted stats">
-                {s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L
+                <span>{s.play_count} plays</span>
+                <span>{Math.round(s.rating)} elo</span>
+                <span>{s.wins}W-{s.losses}L</span>
               </span>
             </button>
           </li>
@@ -577,22 +579,20 @@
   {#if list.status !== 'done'}
     <details class="card" bind:open={poolOpen}>
       <summary>
-        {meta(
-          'Candidate pool',
-          `${songs.length} songs`,
-          missed.length ? `${missed.length} unmatched` : '',
-          duped.length ? `${duped.length} already pooled` : '',
-          list.status === 'active' ? 'frozen' : '',
-        )}
+        Candidate pool
+        <span class="muted facts">
+          <span>{songs.length} songs</span>
+          {#if missed.length}<span>{missed.length} unmatched</span>{/if}
+          {#if duped.length}<span>{duped.length} already pooled</span>{/if}
+          {#if list.status === 'active'}<span>frozen</span>{/if}
+        </span>
       </summary>
 
       {#if list.status === 'pooling' && missed.length}
         <details class="umblock">
           <summary>
-            {meta(
-              'Not in the pool',
-              missed.length === 1 ? '1 chart entry' : `${missed.length} chart entries`,
-            )}
+            Not in the pool
+            <span class="muted">{missed.length === 1 ? '1 chart entry' : `${missed.length} chart entries`}</span>
           </summary>
           {#each missed as u (u.id)}
             <div class="umrow">
@@ -612,10 +612,8 @@
       {#if list.status === 'pooling' && duped.length}
         <details class="umblock">
           <summary>
-            {meta(
-              'Mapping to a song already in the pool',
-              duped.length === 1 ? '1 chart entry' : `${duped.length} chart entries`,
-            )}
+            Mapping to a song already in the pool
+            <span class="muted">{duped.length === 1 ? '1 chart entry' : `${duped.length} chart entries`}</span>
           </summary>
           {#each duped as u (u.id)}
             <div class="umrow">
@@ -946,6 +944,8 @@
     font-variant-numeric: tabular-nums;
   }
   .stats {
+    display: flex;
+    gap: 12px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
@@ -954,10 +954,18 @@
     margin-top: 8px;
     font-variant-numeric: tabular-nums;
   }
+  .goal .count {
+    color: var(--ink);
+    margin-left: 8px;
+  }
   summary {
     cursor: pointer;
     font-weight: 600;
     margin-bottom: 14px;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 14px;
   }
   .actions {
     display: flex;

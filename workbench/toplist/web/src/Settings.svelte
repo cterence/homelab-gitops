@@ -310,7 +310,7 @@
 
 <style>
   .connected {
-    color: var(--accent);
+    color: #8fce74;
   }
   .stack {
     display: flex;
@@ -377,7 +377,7 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 32px;
     letter-spacing: 6px;
-    color: var(--accent);
+    color: var(--ink);
   }
   .fallback summary {
     display: flex;
