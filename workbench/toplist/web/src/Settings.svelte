@@ -237,7 +237,6 @@
 <style>
   .connected {
     color: var(--accent);
-    margin: 0;
   }
   .stack {
     display: flex;
@@ -246,10 +245,16 @@
     padding-top: 32px;
     padding-bottom: 64px;
   }
+  /* one rhythm for every card child, so new controls inherit their spacing */
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
   h1,
   h2,
   p {
-    margin: 0 0 14px;
+    margin: 0;
   }
   form {
     display: flex;
