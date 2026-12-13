@@ -150,6 +150,7 @@
                 golangci-lint
                 hugo
                 nodejs-slim_latest
+                nodejs-slim_latest.npm
               ]
               ++ self.checks.${pkgs.stdenv.hostPlatform.system}.pre-commit-check.enabledPackages;
           };
