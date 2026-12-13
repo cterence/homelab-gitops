@@ -43,7 +43,6 @@ opentelemetry-collector:
         endpoint: ${env:MY_POD_IP}:9090
         send_timestamps: true
         enable_open_metrics: true
-        add_metric_suffixes: false
         metric_expiration: 180m
         resource_constant_labels:
           included:
