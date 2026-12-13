@@ -1,310 +1,121 @@
-pocket-id:
-  # -- Number of replicas for the stateful set.
-  replicaCount: 1
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/library/common/values.schema.json
+app-template:
+  defaultPodOptions:
+    automountServiceAccountToken: false
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      fsGroupChangePolicy: "OnRootMismatch"
+      seccompProfile:
+        type: RuntimeDefault
 
-  # -- URL template to download the MaxMind GeoLite2-City database. `%s` will be replaced with the license key.
-  geoliteDatabaseURL: "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-City&license_key=%s&suffix=tar.gz"
-
-  # -- Specifies the time zone to be used by the application.
-  # Use a valid IANA time zone string (e.g., "Etc/UTC", "America/New_York").
-  timeZone: "Europe/Paris"
-
-  # -- Specifies if the server should send heartbeat to Pocket-ID for analytic purposes.
-  analyticsDisabled: true
-
-  # -- MaxMind license key used to download the GeoLite2 database. Leave blank to disable download.
-  maxmindLicenseKey: ""
-
-  # -- Host where you will access the app.
-  host: "auth.terence.cloud"
-
-  database:
-    # -- Database provider to use. Options: "sqlite" or "postgres".
-    provider: "sqlite"
-
-    # -- Connection string for the database.
-    #    - For sqlite: file:data/pocket-id.db?_pragma=journal_mode(WAL)&_pragma=busy_timeout(2500)&_txlock=immediate
-    #    - For postgres: postgres:// or postgresql://user:password@host:port/dbname
-    connectionString: "file:data/pocket-id.db?_pragma=journal_mode(WAL)&_pragma=busy_timeout(2500)&_txlock=immediate"
-
-  updateStrategy:
-    # -- The deployment strategy to use to replace existing pods with new ones. Options: "RollingUpdate" or "OnDelete".
-    type: RollingUpdate
-    rollingUpdate: {}
-
-  pocketID:
-    image:
-      # -- Registry and repository for the pocket-id image.
-      repository: ghcr.io/pocket-id/pocket-id
-      # -- Tag for the image.
-      tag: "v3.0.0@sha256:1245337d448f53626d7dad60babd8971360ffc1feef7950a49664b6ba69d7002"
-      # -- Image pull policy.
-      pullPolicy: IfNotPresent
-
-    resources: {}
-      # We usually recommend not to specify default resources and to leave this as a conscious
-      # choice for the user. This also increases chances charts run on environments with little
-      # resources, such as Minikube. If you do want to specify resources, uncomment the following
-      # lines, adjust them as necessary, and remove the curly braces after 'resources:'.
-      # limits:
-      #   cpu: 100m
-      #   memory: 128Mi
-      # requests:
-      #   cpu: 100m
-      #   memory: 128Mi
-
-    securityContext: {}
-      # capabilities:
-      #   drop:
-      #   - ALL
-      # readOnlyRootFilesystem: true
-      # runAsNonRoot: true
-      # runAsUser: 1000
-
-  config:
-    # -- Specifies whether a config map should be created.
-    create: true
-    # -- Specifies name of a config map used to configure the pocket-id.
-    # If not filled, uses full name.
-    name: ""
-
-    telemetry:
-      # -- Enables OpenTelemetry tracing.
-      tracingEnabled: true
-      # -- Enables OpenTelemetry metrics.
-      metricsEnabled: true
-
-      # -- OpenTelemetry SDK environment variables.
-      # https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/
-      otel:
-        OTEL_EXPORTER_OTLP_ENDPOINT: http://opentelemetry-collector.opentelemetry-collector:4318
-
-    audit:
-      # -- User configured local IPv6 ranges for the audit log.
-      localIPv6Ranges: ""
-
-    ui:
-      # -- Whether to enable default settings for the UI or allow customizations
-      useDefaults: true
-
-      settings:
-        app:
-          # -- The name of the application to be displayed in the UI
-          appName: "Pocket ID"
-
-          # -- Duration in minutes of a session before the user must sign in again
-          sessionDuration: 60
-
-          # -- Whether the user's email is pre-marked as verified for OIDC clients (typically used for testing)
-          emailsVerified: false
-
-          # -- Whether users can edit their own account details
-          allowOwnAccountEdit: true
-
-          # -- Whether to disable animations in the Admin UI
-          disableAnimations: false
-
-        smtp:
-          # -- SMTP server hostname used to send outgoing emails
-          host: ""
-
-          # -- SMTP server port
-          port: ""
-
-          # -- Sender email address for outgoing emails
-          from: ""
-
-          # -- SMTP username for authentication
-          user: ""
-
-          # -- SMTP password for authentication
-          password: ""
-
-          # -- TLS option to use for SMTP. Options are 'none', 'starttls', or 'tls'
-          tls: "none"
-
-          # -- Whether to skip SMTP certificate verification (useful for self-signed certificates)
-          skipCertVerify: false
-
-        email:
-          # -- Whether to send an email notification when a user logs in from a new device
-          loginNotificationEnabled: false
-
-          # -- Whether to allow admins to send one-time access sign-in links to the user's email
-          oneTimeAccessAsAdminEnabled: false
-
-          # -- Whether to allow unauthenticated users to request one-time access sign-in links sent to the user's email
-          #    (note: this reduces security significantly, as anyone with email access can sign in)
-          oneTimeAccessAsUnauthenticatedEnabled: false
-
-        ldap:
-          # -- Whether to enable LDAP authentication
-          enabled: false
-
-          # -- URL of the LDAP server
-          url: ""
-
-          # -- LDAP bind distinguished name (DN)
-          bindDN: ""
-
-          # -- LDAP bind password for authentication
-          bindPassword: ""
-
-          # -- LDAP search base DN for queries
-          base: ""
-
-          # -- LDAP user search filter (default is typically fine for most setups)
-          userSearchFilter: "(objectClass=person)"
-
-          # -- LDAP group search filter (default is typically fine for most setups)
-          userGroupSearchFilter: "(objectClass=groupOfNames)"
-
-          # -- Whether to skip LDAP certificate verification (useful for self-signed certificates)
-          skipCertVerify: false
-
-          attributes:
-            user:
-              # -- LDAP attribute for the unique identifier of the user
-              uniqueIdentifier: ""
-
-              # -- LDAP attribute for the username of the user
-              username: ""
-
-              # -- LDAP attribute for the email address of the user
-              email: ""
-
-              # -- LDAP attribute for the user's first name
-              firstName: ""
-
-              # -- LDAP attribute for the user's last name
-              lastName: ""
-
-              # -- LDAP attribute for the user's profile picture
-              profilePicture: ""
-
-            group:
-              # -- LDAP attribute for querying group members
-              member: "member"
-
-              # -- LDAP attribute for the unique identifier of the group
-              uniqueIdentifier: ""
-
-              # -- LDAP attribute for the group's name
-              name: ""
-
-              # -- LDAP attribute for the admin group (used to assign Admin privileges)
-              adminGroup: ""
-
-  secret:
-    # -- Specifies whether a secret should be created.
-    create: false
-    # -- Specifies name of a secret used to configure the pocket-id.
-    # If not filled, uses full name.
-    name: pocket-id-encryption-key
-
-  # -- Additional envFrom sources. Keys must be valid env var names
-  # (ENCRYPTION_KEY, MAXMIND_LICENSE_KEY, DB_CONNECTION_STRING).
-  extraEnvFrom:
-    - secretRef:
-        name: pocket-id-maxmind-key
-    - configMapRef:
-        name: pocket-id-db
-
-  # -- Secrets for pulling images.
-  imagePullSecrets: []
-  # -- Override for the name.
-  nameOverride: ""
-  # -- Override for the full name.
-  fullnameOverride: ""
+  controllers:
+    main:
+      type: deployment
+      strategy: RollingUpdate
+      annotations:
+        reloader.stakater.com/auto: "true"
+      containers:
+        main:
+          image:
+            repository: ghcr.io/pocket-id/pocket-id
+            tag: v3.0.0@sha256:1245337d448f53626d7dad60babd8971360ffc1feef7950a49664b6ba69d7002
+          env:
+            APP_URL: https://auth.terence.cloud
+            TRUST_PROXY: "true"
+            # v3 names the SQLite folder, not the database file
+            DB_CONNECTION_STRING: data
+            ANALYTICS_DISABLED: "true"
+            VERSION_CHECK_DISABLED: "true"
+            OTEL_TRACES_EXPORTER: otlp
+            OTEL_METRICS_EXPORTER: otlp
+            OTEL_EXPORTER_OTLP_ENDPOINT: http://opentelemetry-collector.opentelemetry-collector:4318
+          envFrom:
+            - secretRef:
+                name: pocket-id-encryption-key
+            - secretRef:
+                name: pocket-id-maxmind-key
+          ports:
+            - name: http
+              containerPort: 1411
+          probes:
+            liveness:
+              enabled: true
+              type: HTTP
+              path: /healthz
+              port: http
+            readiness:
+              enabled: true
+              type: HTTP
+              path: /healthz
+              port: http
+            # the v2 -> v3 first start downloads and runs an upgrade tool
+            # before serving; 503s are expected until it finishes
+            startup:
+              enabled: true
+              type: HTTP
+              path: /healthz
+              port: http
+              spec:
+                periodSeconds: 10
+                failureThreshold: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
 
   service:
-    # -- Service type.
-    type: ClusterIP
-    # -- Service port.
-    port: 80
-    # -- Annotations to add to the service.
-    annotations: {}
+    main:
+      controller: main
+      type: ClusterIP
+      ports:
+        http:
+          port: 80
+          targetPort: http
 
-  serviceAccount:
-    # -- Specifies whether a service account should be created.
-    create: true
-    # -- Automatically mount a ServiceAccount's API credentials.
-    automount: true
-    # -- Annotations to add to the service account.
-    annotations: {}
-    # -- The name of the service account to use.
-    # If not set and create is true, a name is generated using the fullname template.
-    name: ""
+  ingress:
+    main:
+      className: traefik
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt
+        external-dns.kubernetes.io/target: home.terence.cloud
+        traefik.ingress.kubernetes.io/router.middlewares: traefik-modsecurity@kubernetescrd
+      hosts:
+        - host: auth.terence.cloud
+          paths:
+            - path: /
+              pathType: ImplementationSpecific
+              service:
+                identifier: main
+                port: http
+      tls:
+        - secretName: pocket-id-tls
+          hosts:
+            - auth.terence.cloud
 
   persistence:
     data:
-      # -- Enable/disable PVC creation for data.
       enabled: true
-      # -- Use an existing PVC if defined, otherwise create one.
-      existingClaim: ""
-      # -- Specify the StorageClass (if required).
-      storageClass: ""
-      # -- Access mode for the PVC.
-      accessMode: ReadWriteOnce
-      # -- Storage size for the PVC.
-      size: 10Gi
-      # -- Annotations applied to PVC.
-      annotations:
-        helm.sh/resource-policy: keep
-        argocd.argoproj.io/sync-options: Delete=false
-
-  ingress:
-    # -- Specifies whether ingress should be enabled.
-    enabled: true
-    # -- Ingress class name.
-    className: "traefik"
-    # -- Annotations to add to the ingress.
-    annotations:
-      cert-manager.io/cluster-issuer: letsencrypt
-      external-dns.kubernetes.io/target: home.terence.cloud
-      traefik.ingress.kubernetes.io/router.middlewares: traefik-modsecurity@kubernetescrd
-      # kubernetes.io/ingress.class: traefik
-      # kubernetes.io/tls-acme: "true"
-    # -- Ingress host configuration.
-    host: auth.terence.cloud
-    paths:
-      - path: /
-        pathType: ImplementationSpecific
-    # -- List of TLS configurations for the ingress.
-    tls:
-      - secretName: pocket-id-tls
-        hosts:
-          - auth.terence.cloud
-
-  # -- Annotations to be added to the pods.
-  podAnnotations: {}
-  # -- Labels to be added to the pods.
-  podLabels: {}
-
-  podSecurityContext: {}
-    # fsGroup: 2000
-
-  # -- Node selector for the pods.
-  nodeSelector: {}
-
-  # -- Tolerations for the pods.
-  tolerations: []
-
-  # -- Affinity settings for the pods.
-  affinity: {}
-    # nodeAffinity:
-    #   requiredDuringSchedulingIgnoredDuringExecution:
-    #     nodeSelectorTerms:
-    #       - matchExpressions:
-    #         - key: kubernetes.io/arch
-    #           operator: In
-    #           values:
-    #             - amd64
-    #             - arm64
-    #         - key: kubernetes.io/os
-    #           operator: In
-    #           values:
-    #             - linux
+      type: persistentVolumeClaim
+      existingClaim: pocket-id-data-pocket-id-0
+      globalMounts:
+        - path: /app/data
+    # regenerable files (GeoLite db, default profile pictures); v3 writes
+    # /app/cache, the container filesystem is read-only
+    cache:
+      enabled: true
+      type: emptyDir
+      globalMounts:
+        - path: /app/cache
+    tmp:
+      enabled: true
+      type: emptyDir
+      globalMounts:
+        - path: /tmp
 
 cnpg-cluster:
   type: postgresql
@@ -371,6 +182,8 @@ dump:
   enabled: true
   databases:
     - /src/pocket-id.db
+    # v3 keeps admin settings, sessions and login codes in a second database
+    - /src/francis.db
   persistence:
     config:
       existingClaim: pocket-id-data-pocket-id-0
