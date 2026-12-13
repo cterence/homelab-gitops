@@ -444,11 +444,13 @@
     </p>
   </header>
 
-  <p class="error" role="alert">
-    {err}
-    {#if errHref}<a href={errHref}>Open Settings</a>{/if}
-  </p>
-  <p class="ok">{msg}</p>
+  {#if err}
+    <p class="error" role="alert">
+      {err}
+      {#if errHref}<a href={errHref}>Open Settings</a>{/if}
+    </p>
+  {/if}
+  {#if msg}<p class="ok">{msg}</p>{/if}
 
   <section class="card">
     <div class="row between">
@@ -672,7 +674,7 @@
           />
         </div>
 
-        <p class="error" role="alert">{findErr}</p>
+        {#if findErr}<p class="error" role="alert">{findErr}</p>{/if}
 
         <div class="findresults">
           {#each findResults as r (r.jf_id)}

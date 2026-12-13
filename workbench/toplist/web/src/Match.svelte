@@ -548,7 +548,7 @@
       </button>
     </div>
     <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
-    <p class="error" role="alert">{err}</p>
+    {#if err}<p class="error" role="alert">{err}</p>{/if}
   </footer>
 </div>
 

@@ -135,7 +135,7 @@
             {/if}
           </div>
         </div>
-        <p class="error" role="alert">{err}</p>
+        {#if err}<p class="error" role="alert">{err}</p>{/if}
         <div class="row">
           <button class="btn primary" type="submit">Create list</button>
           <button class="btn" type="button" on:click={() => (showCreate = false)}>Cancel</button>
@@ -172,7 +172,7 @@
     {/each}
   </div>
 
-  <p class="error" role="alert">{err}</p>
+  {#if err}<p class="error" role="alert">{err}</p>{/if}
 </div>
 
 <style>

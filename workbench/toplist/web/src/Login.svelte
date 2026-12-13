@@ -38,7 +38,7 @@
         aria-describedby="token-error"
       />
     </div>
-    <p class="error" id="token-error" role="alert">{err}</p>
+    {#if err}<p class="error" id="token-error" role="alert">{err}</p>{/if}
     <button class="btn primary" type="submit" disabled={busy}>
       {busy ? 'Unlocking…' : 'Unlock'}
     </button>
