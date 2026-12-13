@@ -1183,3 +1183,81 @@ func TestAPIMissedRowsCarryTheAlbum(t *testing.T) {
 		t.Fatalf("missed rows should carry their album: %+v", rows)
 	}
 }
+
+func TestAPIPoolDropsDuplicateItems(t *testing.T) {
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the same recording sits on two albums, so the chart lists it twice
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":11,"listen_count":9}},
+			{"item":{"title":"Other Song","artists":[{"name":"Someone"}],"album_id":12,"listen_count":8}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":13,"listen_count":7}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// both Six Pianos entries resolve to the one item the library holds
+		if r.URL.Query().Get("SearchTerm") == "Other Song" {
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"other","Name":"Other Song","Artists":["Someone"],"RunTimeTicks":20000000}]}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"singleton","Name":"Six Pianos","Artists":["Steve Reich"],"RunTimeTicks":20000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Dup","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", "")
+	if code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	var res struct {
+		Added     int `json:"added"`
+		Duplicate int `json:"duplicate"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Duplicate != 1 || res.Added != 2 {
+		t.Fatalf("one item, listed twice, enters the pool once: %+v", res)
+	}
+
+	songs, err := s.store.Songs(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]int{}
+	for _, g := range songs {
+		seen[g.JfID]++
+	}
+
+	if seen["singleton"] != 1 {
+		t.Fatalf("a pool must hold one row per jellyfin item: %+v", seen)
+	}
+}

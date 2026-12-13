@@ -118,9 +118,14 @@
   }
 
   // a pull that matched everything has nothing to report about misses
+  // a pull that matched everything has nothing to report about misses
   function pooled(res) {
-    return res.skipped
-      ? `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+    const notes = []
+    if (res.skipped) notes.push(`${res.skipped} unmatched in Jellyfin`)
+    if (res.duplicate) notes.push(`${res.duplicate} already in the pool`)
+
+    return notes.length
+      ? `Pooled ${res.added} songs (${notes.join(', ')})`
       : `Pooled ${res.added} songs`
   }
 

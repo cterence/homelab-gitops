@@ -222,3 +222,28 @@ func TestArtistCore(t *testing.T) {
 		}
 	}
 }
+
+func TestPickPairSkipsDuplicateItems(t *testing.T) {
+	songs := []Song{
+		{ID: 1, JfID: "a", Title: "One"},
+		{ID: 2, JfID: "a", Title: "One"},
+		{ID: 3, JfID: "b", Title: "Two"},
+	}
+
+	for i := range 50 {
+		a, b, ok := pickPair(songs, [2]int64{})
+		if !ok {
+			t.Fatalf("draw %d: expected a pair", i)
+		}
+
+		if a.JfID == b.JfID {
+			t.Fatalf("draw %d: paired %q with itself", i, a.JfID)
+		}
+	}
+
+	// every row is the same item: nothing to pair
+	same := []Song{{ID: 1, JfID: "a"}, {ID: 2, JfID: "a"}}
+	if _, _, ok := pickPair(same, [2]int64{}); ok {
+		t.Fatal("a pool of one item repeated has no pair")
+	}
+}

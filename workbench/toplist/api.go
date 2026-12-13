@@ -930,6 +930,13 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 	var missed []TopTrack
 
+	// one pool row per Jellyfin item: a chart that lists the same recording
+	// twice, or two spellings the matcher resolves to one item, would otherwise
+	// put a song against itself in a match
+	seen := make(map[string]bool, len(found))
+
+	duplicate := 0
+
 	for _, m := range found {
 		// a filling pull stops reading the chart once the pool is full, so the
 		// unmatched report only lists what stood between the chart top and it
@@ -944,6 +951,14 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 			continue
 		}
+
+		if seen[m.song.JfID] {
+			duplicate++
+
+			continue
+		}
+
+		seen[m.song.JfID] = true
 
 		songs = append(songs, *m.song)
 	}
@@ -970,7 +985,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"added": len(songs), "skipped": skipped,
+		"added": len(songs), "skipped": skipped, "duplicate": duplicate,
 	})
 }
 
