@@ -14,6 +14,12 @@
   box-sizing: border-box;
 }
 
+html {
+  /* the root background paints the whole canvas: without it, the strip below
+     the fold shows the browser's dark-mode grey */
+  background: var(--bg);
+}
+
 html,
 body {
   margin: 0;

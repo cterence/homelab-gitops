@@ -17,6 +17,10 @@
   let err = ''
   let msg = ''
   let unmatched = []
+  // the report holds two kinds of row: a miss has no item, a duplicate mapped
+  // to one the pool already holds — they answer different questions
+  $: missed = unmatched.filter((u) => u.reason !== 'duplicate')
+  $: duped = unmatched.filter((u) => u.reason === 'duplicate')
   let poolOpen = false
   // a pull reads exactly pool_size chart entries, so a dirty chart leaves the
   // pool short: filling is the remedy, offered only when it came up short
@@ -528,29 +532,23 @@
       <p class="muted">Play some matches to build a ranking. The pool is listed as pulled.</p>
     {/if}
 
-    {#if ranked.length}
+    {#if rankedYet && ranked.length}
       <ol class="ranklist">
         {#each ranked as s, i (s.id)}
           <li class:playing={previewIdx === i}>
             <button class="rowbtn" on:click={() => openPreview(i)} aria-label={`Preview ${s.title}`}>
               {#if previewIdx === i}
                 <span class="num" aria-hidden="true">▶</span>
-              {:else if rankedYet}
-                <span class="num">{i + 1}</span>
               {:else}
-                <span class="num" aria-hidden="true"></span>
+                <span class="num">{i + 1}</span>
               {/if}
               <img src={`${s.art}?w=80`} alt="" width="40" height="40" loading="lazy" decoding="async" />
               <span class="titles">
-                <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
+                <span>{s.title}</span>
                 <span class="muted">{s.artist}</span>
               </span>
               <span class="muted stats">
-                {#if rankedYet}
-                  {s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L
-                {:else}
-                  {s.play_count} plays
-                {/if}
+                {s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L
               </span>
             </button>
           </li>
@@ -582,35 +580,51 @@
         {meta(
           'Candidate pool',
           `${songs.length} songs`,
-          unmatched.length ? `${unmatched.length} unmatched` : '',
+          missed.length ? `${missed.length} unmatched` : '',
+          duped.length ? `${duped.length} already pooled` : '',
           list.status === 'active' ? 'frozen' : '',
         )}
       </summary>
 
-      {#if list.status === 'pooling' && unmatched.length}
+      {#if list.status === 'pooling' && missed.length}
         <details class="umblock">
           <summary>
             {meta(
               'Not in the pool',
-              unmatched.length === 1 ? '1 chart entry' : `${unmatched.length} chart entries`,
+              missed.length === 1 ? '1 chart entry' : `${missed.length} chart entries`,
             )}
           </summary>
-          {#each unmatched as u (u.id)}
+          {#each missed as u (u.id)}
             <div class="umrow">
               <span class="titles">
                 <span>{u.title || 'Untitled'}</span>
-                <span class="muted">
-                  {meta(
-                    u.artist,
-                    u.album,
-                    u.reason === 'duplicate' ? 'same item as a pooled song' : '',
-                  )}
-                </span>
+                <span class="muted">{meta(u.artist, u.album)}</span>
               </span>
               <span class="row">
-                <button class="btn" on:click={() => openFindUnmatched(u)}>
-                  {u.reason === 'duplicate' ? 'Change' : 'Find'}
-                </button>
+                <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
+                <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
+              </span>
+            </div>
+          {/each}
+        </details>
+      {/if}
+
+      {#if list.status === 'pooling' && duped.length}
+        <details class="umblock">
+          <summary>
+            {meta(
+              'Mapping to a song already in the pool',
+              duped.length === 1 ? '1 chart entry' : `${duped.length} chart entries`,
+            )}
+          </summary>
+          {#each duped as u (u.id)}
+            <div class="umrow">
+              <span class="titles">
+                <span>{u.title || 'Untitled'}</span>
+                <span class="muted">{meta(u.artist, u.album)}</span>
+              </span>
+              <span class="row">
+                <button class="btn" on:click={() => openFindUnmatched(u)}>Change</button>
                 <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
               </span>
             </div>
@@ -662,7 +676,7 @@
             <li>
               <img src={`${s.art}?w=80`} alt="" width="40" height="40" loading="lazy" decoding="async" />
               <span class="titles">
-                <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
+                <span>{s.title}</span>
                 <span class="muted">{s.artist}</span>
               </span>
               <span class="muted plays">{s.play_count} plays</span>
@@ -706,7 +720,7 @@
         <img src={previewSong.art} alt={previewSong.album} />
         <div class="meta">
           <div class="names">
-            <strong>{#if trackLabel(previewSong)}<span class="trk">{trackLabel(previewSong)}</span>{/if}{previewSong.title}</strong>
+            <strong>{previewSong.title}</strong>
             <span class="muted">{previewSong.artist}</span>
           </div>
         </div>

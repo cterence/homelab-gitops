@@ -2,7 +2,6 @@
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
   import { Equal, Pause, Play, SkipForward, Undo2, X } from 'lucide-svelte'
   import { api } from './api.js'
-  import { trackLabel } from './labels.js'
   import { needsSeek } from './playback.js'
 
   const dispatch = createEventDispatcher()
@@ -497,7 +496,7 @@
         {#if left}
           <img src={left.art} alt={left.album} />
           <div class="meta">
-            <div class="names"><strong>{#if trackLabel(left)}<span class="trk">{trackLabel(left)}</span>{/if}{left.title}</strong><span class="muted">{left.artist}</span></div>
+            <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
           </div>
           <svg class="string" class:wave={playing === 'left' && !pausedNow} viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true">
             <path bind:this={leftPath} d="M0,10 L120,10" />
@@ -515,7 +514,7 @@
         {#if right}
           <img src={right.art} alt={right.album} />
           <div class="meta">
-            <div class="names"><strong>{#if trackLabel(right)}<span class="trk">{trackLabel(right)}</span>{/if}{right.title}</strong><span class="muted">{right.artist}</span></div>
+            <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
           </div>
           <svg class="string" class:wave={playing === 'right' && !pausedNow} viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true">
             <path bind:this={rightPath} d="M0,10 L120,10" />
@@ -721,11 +720,6 @@
   }
   .names span {
     font-size: clamp(11px, 3vw, 14px);
-  }
-  .trk {
-    color: #cfd4da;
-    font-variant-numeric: tabular-nums;
-    margin-right: 6px;
   }
   .string {
     position: absolute;
