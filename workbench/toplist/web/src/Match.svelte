@@ -3,6 +3,7 @@
   import { Equal, Pause, Play, SkipForward, Undo2, X } from 'lucide-svelte'
   import { api } from './api.js'
   import { trackLabel } from './labels.js'
+  import { needsSeek } from './playback.js'
 
   const dispatch = createEventDispatcher()
 
@@ -113,18 +114,13 @@
     return s
   }
 
-  // Jellyfin direct play ignores the server-side start offset and sends the
-  // whole file; seek to the stored start then. Transcoded streams (shorter
-  // than the song) are already offset server-side and are left alone. The
-  // seek retries on canplay in case the loadedmetadata one did not stick.
+  // needsSeek holds the rule; the retry on canplay covers a loadedmetadata
+  // seek that did not stick
   function seekToStart(e, song) {
     const el = e.target
-    if (!song || song.didSeek || !song.startSec || el.duration === 0) return
-    // an unknown duration means a live transcode the server already offset;
-    // seeking again would skip a second time
-    if (!Number.isFinite(el.duration)) return
-    const full = song.duration_ms / 1000
-    if (el.duration < full - 5) return
+    if (!song) return
+    if (!needsSeek({ duration: el.duration, fullSeconds: song.duration_ms / 1000, startSec: song.startSec, didSeek: song.didSeek }))
+      return
     el.currentTime = song.startSec
     song.didSeek = true
   }
@@ -505,7 +501,7 @@
   </main>
 
   {#if audioBlocked}
-    <button class="btn primary unmute" on:click={startAudio}>▶ Tap to start audio</button>
+    <button class="btn primary unmute" on:click={startAudio}><Play size={18} /> Tap to start audio</button>
   {/if}
 
   {#each [0, 1] as d}
@@ -629,6 +625,9 @@
     left: 50%;
     transform: translate(-50%, -50%);
     z-index: 30;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     font-size: 16px;
     padding: 14px 24px;
     border-radius: 999px;
@@ -758,7 +757,6 @@
     border-right: 2px solid var(--bg);
   }
   .hint {
-    font-size: 13px;
     line-height: 1.4;
   }
   /* the keyboard legend is dead weight on a touch screen */

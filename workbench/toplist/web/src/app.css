@@ -165,6 +165,10 @@ a:focus-visible {
   min-height: 1.5em;
 }
 
+.ok {
+  color: #8fce74;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
