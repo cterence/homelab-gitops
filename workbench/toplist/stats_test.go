@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,5 +99,32 @@ func TestMatchScorePartSuffix(t *testing.T) {
 	// the library writes "Part 4", the chart "Pt. 4": the stem decides it
 	if got := matchScore(item, chart); got < 3 {
 		t.Fatalf("part suffix should still score a match: got %d", got)
+	}
+}
+
+func TestMatchTrackPrefersChartAlbum(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// one song, two recordings: title and artist cannot tell them apart
+		_, _ = io.WriteString(w, `{"Items":[
+			{"Id":"other","Name":"Six Pianos","Artists":["Steve Reich"],
+			 "Album":"Steve Reich: Six Pianos & Terry Riley: Keyboard Study #1","RunTimeTicks":20000000},
+			{"Id":"mine","Name":"Six Pianos","Artists":["Steve Reich"],
+			 "Album":"Reich: Drumming, Music for Mallet Instruments, 6 Pianos","RunTimeTicks":20000000}
+		]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	chart := TopTrack{
+		Title: "Six Pianos", Artist: "Steve Reich",
+		Album: "Reich: Drumming, Music for Mallet Instruments, 6 Pianos",
+	}
+
+	item, err := matchTrack(context.Background(), &jfClient{base: jf.URL, hc: jf.Client()}, chart)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if item == nil || item.ID != "mine" {
+		t.Fatalf("the album should pick the recording the chart means: %+v", item)
 	}
 }
