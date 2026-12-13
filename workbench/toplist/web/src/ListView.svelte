@@ -2,7 +2,7 @@
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
   import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-svelte'
   import { api } from './api.js'
-  import { statusLabel, trackLabel } from './labels.js'
+  import { meta, statusLabel, trackLabel } from './labels.js'
 
   const dispatch = createEventDispatcher()
 
@@ -17,8 +17,9 @@
   let msg = ''
   let unmatched = []
   let poolOpen = false
-  // a chart rarely matches end to end: reading past pool_size keeps the pool
-  let fillPool = true
+  // a pull reads exactly pool_size chart entries, so a dirty chart leaves the
+  // pool short: filling is the remedy, offered only when it came up short
+  $: short = list.status === 'pooling' && songs.length > 0 && songs.length < list.pool_size
   // a precondition failure is almost always missing Settings, so link there
   let errHref = ''
 
@@ -90,8 +91,8 @@
     errHref = ''
     busy = true
     try {
-      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST', body: { fill: fillPool } })
-      msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
+      msg = pooled(res)
       await refresh()
       // pool is filled: collapse it so Start ranking is the obvious next step
       poolOpen = false
@@ -99,6 +100,33 @@
       fail(e)
     }
     busy = false
+  }
+
+  // reads past pool_size so a chart full of missing tracks still fills the pool
+  async function fill() {
+    err = msg = ''
+    errHref = ''
+    busy = true
+    try {
+      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST', body: { fill: true } })
+      msg = pooled(res)
+      await refresh()
+    } catch (e) {
+      fail(e)
+    }
+    busy = false
+  }
+
+  // a pull that matched everything has nothing to report about misses
+  // a pull that matched everything has nothing to report about misses
+  function pooled(res) {
+    const notes = []
+    if (res.skipped) notes.push(`${res.skipped} unmatched in Jellyfin`)
+    if (res.duplicate) notes.push(`${res.duplicate} already in the pool`)
+
+    return notes.length
+      ? `Pooled ${res.added} songs (${notes.join(', ')})`
+      : `Pooled ${res.added} songs`
   }
 
   async function dismissUnmatched(u) {
@@ -186,8 +214,13 @@
         await api(`/api/lists/${list.id}/songs/${t.song.id}`, { method: 'PUT', body: { jf_id: jfID } })
         await refresh()
       } else {
-        await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
-        await dismissUnmatched(t.unmatched)
+        // the chart entry travels with the pick, so the next pull resolves it
+        const u = t.unmatched
+        await api(`/api/lists/${list.id}/songs`, {
+          method: 'POST',
+          body: { jf_id: jfID, title: u.title, artist: u.artist },
+        })
+        await dismissUnmatched(u)
       }
       closeFind()
     } catch (e) {
@@ -418,16 +451,23 @@
     <h1>{list.name}</h1>
     <p class="muted">
       <span class="badge {list.status}">{statusLabel(list.status)}</span>
-      {list.source} · top {list.top_n} · {list.songs} songs · {list.matches} matches
-      {#if list.status === 'active'}· top {list.top_n} stable for {list.stable_streak}/{list.stable_limit} matches{/if}
+      {meta(
+        list.source,
+        `top ${list.top_n}`,
+        `${list.songs} songs`,
+        `${list.matches} matches`,
+        list.status === 'active' ? `stable for ${list.stable_streak}/${list.stable_limit} matches` : '',
+      )}
     </p>
   </header>
 
-  <p class="error" role="alert">
-    {err}
-    {#if errHref}<a href={errHref}>Open Settings</a>{/if}
-  </p>
-  <p class="ok">{msg}</p>
+  {#if err}
+    <p class="error" role="alert">
+      {err}
+      {#if errHref}<a href={errHref}>Open Settings</a>{/if}
+    </p>
+  {/if}
+  {#if msg}<p class="ok">{msg}</p>{/if}
 
   <section class="card">
     <div class="row between">
@@ -485,17 +525,29 @@
   {#if list.status !== 'done'}
     <details class="card" bind:open={poolOpen}>
       <summary>
-        Candidate pool · {songs.length} songs{#if unmatched.length} · {unmatched.length} unmatched{/if}{#if list.status === 'active'} · frozen{/if}
+        {meta(
+          'Candidate pool',
+          `${songs.length} songs`,
+          unmatched.length ? `${unmatched.length} to resolve` : '',
+          list.status === 'active' ? 'frozen' : '',
+        )}
       </summary>
 
       {#if list.status === 'pooling' && unmatched.length}
         <details class="umblock">
-          <summary>{unmatched.length} unmatched from the last pull</summary>
+          <summary>
+            {meta(
+              unmatched.length === 1 ? '1 chart entry' : `${unmatched.length} chart entries`,
+              'from the last pull to resolve',
+            )}
+          </summary>
           {#each unmatched as u (u.id)}
             <div class="umrow">
               <span class="titles">
-                <span>{u.title}</span>
-                <span class="muted">{u.artist}</span>
+                <span>{u.title || 'Untitled'}</span>
+                <span class="muted">
+                  {meta(u.artist, u.album, u.reason === 'duplicate' ? 'already pooled' : '')}
+                </span>
               </span>
               <span class="row">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
@@ -507,7 +559,7 @@
       {/if}
 
       {#if list.status === 'pooling'}
-        <div class="row poolbar">
+        <div class="row">
           <button
             class="btn"
             class:danger={armed === 'pull'}
@@ -516,12 +568,16 @@
           >
             {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
           </button>
-
-          <label class="check">
-            <input type="checkbox" bind:checked={fillPool} disabled={busy} />
-            <span>Fill to {list.pool_size} songs</span>
-          </label>
         </div>
+
+        {#if short}
+          <div class="short">
+            <p class="muted">Jellyfin matched {songs.length} of {list.pool_size} chart tracks.</p>
+            <button class="btn" disabled={busy} on:click={fill}>
+              {busy ? 'Filling…' : 'Fill from further down the chart'}
+            </button>
+          </div>
+        {/if}
 
         <div class="addsearch">
           <input placeholder="Add a song from Jellyfin…" bind:value={search} on:input={queueSearch} />
@@ -530,7 +586,7 @@
               {#each results as r (r.jf_id)}
                 <button class="result" on:click={() => add(r.jf_id)}>
                   <span>{r.title}</span>
-                  <span class="muted">{r.artist} · {r.album}</span>
+                  <span class="muted">{meta(r.artist, r.album)}</span>
                 </button>
               {/each}
             </div>
@@ -631,8 +687,11 @@
         <div>
           <h2>{findTarget.song ? 'Match this song in Jellyfin' : 'Match a song'}</h2>
           <p class="muted">
-            {findTarget.title}{#if findTarget.artist} · {findTarget.artist}{/if}
-            {#if findTarget.song && trackLabel(findTarget.song)}· track {trackLabel(findTarget.song)}{/if}
+            {meta(
+              findTarget.title,
+              findTarget.artist,
+              findTarget.song && trackLabel(findTarget.song) ? `track ${trackLabel(findTarget.song)}` : '',
+            )}
           </p>
         </div>
 
@@ -647,13 +706,15 @@
           />
         </div>
 
-        <p class="error" role="alert">{findErr}</p>
+        {#if findErr}<p class="error" role="alert">{findErr}</p>{/if}
 
         <div class="findresults">
           {#each findResults as r (r.jf_id)}
             <button class="result" on:click={() => pickFind(r.jf_id)}>
-              <span>{r.title}</span>
-              <span class="muted">{r.artist} · {r.album}</span>
+              <span>
+                {#if trackLabel(r)}<span class="trk">{trackLabel(r)}</span>{/if}{r.title}
+              </span>
+              <span class="muted">{meta(r.artist, r.album)}</span>
             </button>
           {:else}
             <p class="muted">
@@ -707,22 +768,12 @@
     justify-content: space-between;
     flex-wrap: wrap;
   }
-  .poolbar {
-    flex-wrap: wrap;
-  }
-  .check {
+  .short {
     display: flex;
-    gap: 10px;
     align-items: center;
-    min-height: 44px;
-    font-size: 14px;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .check input {
-    width: 18px;
-    height: 18px;
-    accent-color: var(--accent);
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 14px;
   }
   h2,
   p {

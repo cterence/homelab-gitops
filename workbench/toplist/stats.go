@@ -7,16 +7,24 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-// TopTrack is one entry of a most-played chart from any source.
+// TopTrack is one entry of a most-played chart from any source. Album is only
+// set when the source knows it, and AlbumID when it only knows the id: it tells
+// apart two rows that would otherwise read the same.
 type TopTrack struct {
-	Title  string
-	Artist string
-	Plays  int
+	Title   string
+	Artist  string
+	Album   string
+	AlbumID int
+	Plays   int
+	// Reason is set on a report row only: "duplicate" means the entry resolved
+	// to an item the pool already holds.
+	Reason string
 }
 
 func httpGet(ctx context.Context, hc *http.Client, u string, header map[string]string) ([]byte, int, error) {
@@ -64,6 +72,7 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 				Item struct {
 					Title       string                  `json:"title"`
 					Artists     []struct{ Name string } `json:"artists"`
+					AlbumID     int                     `json:"album_id"`
 					ListenCount int64                   `json:"listen_count"`
 				} `json:"item"`
 			} `json:"items"`
@@ -79,7 +88,10 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 				artist = it.Item.Artists[0].Name
 			}
 
-			out = append(out, TopTrack{Title: it.Item.Title, Artist: artist, Plays: int(it.Item.ListenCount)})
+			out = append(out, TopTrack{
+				Title: it.Item.Title, Artist: artist, AlbumID: it.Item.AlbumID,
+				Plays: int(it.Item.ListenCount),
+			})
 		}
 
 		if !res.HasNextPage || len(res.Items) == 0 {
@@ -141,7 +153,7 @@ func topJellyfin(ctx context.Context, jf *jfClient, limit int) ([]TopTrack, erro
 
 	out := make([]TopTrack, 0, len(items))
 	for _, i := range items {
-		t := TopTrack{Title: i.Name, Artist: i.artist()}
+		t := TopTrack{Title: i.Name, Artist: i.artist(), Album: i.Album}
 		if i.UserData != nil {
 			t.Plays = i.UserData.PlayCount
 		}
@@ -173,6 +185,10 @@ func matchScore(item jfItem, t TopTrack) int {
 		switch {
 		case norm(want) == norm(have), norm(titleCore(want)) == norm(titleCore(have)):
 			return 2
+		// "X, Pt. 4" and "X, Part 4" name the same track, and so does dropping
+		// the number: the album carries at most one of each part
+		case titleStem(want) != "" && norm(titleStem(want)) == norm(titleStem(have)):
+			return 1
 		case strings.Contains(norm(have), norm(want)) || strings.Contains(norm(want), norm(have)):
 			return 1
 		default:
@@ -219,6 +235,22 @@ func titleCore(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// partSuffix matches a trailing part or volume number: "X, Pt. 4", "X, Part 4".
+var partSuffix = regexp.MustCompile(`(?i)[\s,]*[(\[]?\s*(?:pt|part|vol|volume)\.?\s*\d+\s*[)\]]?\s*$`)
+
+// titleStem drops that trailing number, so a chart entry written "X, Pt. 4"
+// still reaches the item a library files as "X, Part 4" and the other way
+// round; the number itself is what the two spellings disagree on.
+func titleStem(s string) string {
+	stem := strings.TrimSpace(partSuffix.ReplaceAllString(s, ""))
+
+	if norm(stem) == "" {
+		return ""
+	}
+
+	return stem
+}
+
 // searchTerm tidies a chart title before it goes to Jellyfin. A stray space
 // before the punctuation ("Like , Pt. 4") makes the server miss the item whose
 // name is "Like, Pt. 4", and the score would have accepted it.
@@ -240,6 +272,12 @@ func matchTrack(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) 
 
 	if core := titleCore(t.Title); core != t.Title {
 		terms = append(terms, searchTerm(core))
+	}
+
+	// "Pt. 4" and "Part 4" are the same track written two ways, and a library
+	// search wants the literal words, so drop the number before the artist
+	if stem := titleStem(t.Title); stem != "" && stem != t.Title {
+		terms = append(terms, searchTerm(stem))
 	}
 
 	terms = append(terms, searchTerm(t.Title+" "+t.Artist))
@@ -271,4 +309,28 @@ func matchTrack(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) 
 	}
 
 	return nil, nil
+}
+
+// koitoAlbumTitle names one album. The chart only carries album_id, so the
+// report cannot show an album name without asking for it.
+func koitoAlbumTitle(ctx context.Context, hc *http.Client, base, apiKey string, id int) (string, error) {
+	u := strings.TrimSuffix(base, "/") + "/apis/web/v1/album/" + strconv.Itoa(id)
+
+	body, status, err := httpGet(ctx, hc, u, map[string]string{"Authorization": "Token " + apiKey})
+	if err != nil {
+		return "", err
+	}
+
+	if status != http.StatusOK {
+		return "", fmt.Errorf("koito returned %d", status)
+	}
+
+	var out struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", err
+	}
+
+	return out.Title, nil
 }

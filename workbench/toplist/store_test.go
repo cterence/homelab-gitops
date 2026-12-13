@@ -28,7 +28,7 @@ func seedList(t *testing.T, store *Store, name string, n int) int64 {
 	return id
 }
 
-func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
+func TestSetUnmatchedKeepsRepeats(t *testing.T) {
 	store, err := openStore(t.TempDir() + "/store.db")
 	if err != nil {
 		t.Fatal(err)
@@ -40,11 +40,15 @@ func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
 
 	id := seedList(t, store, "um", 1)
 
-	// the chart lists the same track twice; nothing in the payload tells the
-	// two rows apart, so storing both would only offer an unusable choice
-	twice := TopTrack{Title: "Six Pianos", Artist: "Steve Reich"}
+	// one row per miss: the count has to agree with what the pull reported, and
+	// the album is what tells two same-titled rows apart
+	same := []TopTrack{
+		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Reich: Drumming"},
+		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Six Pianos"},
+		{Title: "Other", Artist: "Someone"},
+	}
 
-	if err := store.SetUnmatched(ctx, id, []TopTrack{twice, twice, {Title: "Other", Artist: "Someone"}}); err != nil {
+	if err := store.SetUnmatched(ctx, id, same); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,8 +57,12 @@ func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(rows) != 2 {
-		t.Fatalf("repeated tracks should collapse: got %d rows %+v", len(rows), rows)
+	if len(rows) != 3 {
+		t.Fatalf("every miss should keep its row: got %d rows %+v", len(rows), rows)
+	}
+
+	if rows[0].Album != "Reich: Drumming" || rows[1].Album != "Six Pianos" {
+		t.Fatalf("the album should be stored: %+v", rows)
 	}
 }
 
@@ -254,5 +262,80 @@ func TestRecordMatchRefusesForeignWinner(t *testing.T) {
 	_, err = store.RecordMatch(ctx, id, songs[0].ID, songs[1].ID, songs[2].ID)
 	if !errors.Is(err, ErrInvalidWinner) {
 		t.Fatalf("winner outside the pair: got %v, want ErrInvalidWinner", err)
+	}
+}
+
+func TestStoreMigratesOnceAndKeepsData(t *testing.T) {
+	path := t.TempDir() + "/m.db"
+	ctx := context.Background()
+
+	first, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := first.SetSetting(ctx, "koito_url", "https://koito.example"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// reopening replays schema.sql and skips the versions already applied
+	second, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = second.Close() })
+
+	if got, err := second.Setting(ctx, "koito_url"); err != nil || got != "https://koito.example" {
+		t.Fatalf("data should survive a reopen: %q %v", got, err)
+	}
+
+	var version int
+	if err := second.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+
+	if version != len(migrations) {
+		t.Fatalf("user_version = %d, want %d", version, len(migrations))
+	}
+}
+
+func TestMappingRoundTrip(t *testing.T) {
+	s, err := openStore(t.TempDir() + "/map.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	ctx := context.Background()
+
+	if _, err := s.Mapping(ctx, "Ghost", "Nobody"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing pin: got %v, want ErrNotFound", err)
+	}
+
+	if err := s.SetMapping(ctx, "Ghost", "Nobody", "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	// a second hand match for the same chart entry replaces the first
+	if err := s.SetMapping(ctx, "Ghost", "Nobody", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := s.Mapping(ctx, "Ghost", "Nobody"); err != nil || got != "b" {
+		t.Fatalf("pin should hold the latest pick: %q %v", got, err)
+	}
+
+	if err := s.DeleteMapping(ctx, "Ghost", "Nobody"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Mapping(ctx, "Ghost", "Nobody"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted pin: got %v, want ErrNotFound", err)
 	}
 }

@@ -70,11 +70,15 @@ type Unmatched struct {
 	ListID int64
 	Title  string
 	Artist string
+	Album  string
+	// Reason is "duplicate" for a chart entry that resolved to an item the pool
+	// already holds; empty means Jellyfin held nothing for it.
+	Reason string
 }
 
-// SetUnmatched replaces the stored unmatched-tracks report for a list. A track
-// the chart lists twice is stored once: the payload carries nothing that would
-// tell the two rows apart, so a second row is only an unusable choice.
+// SetUnmatched replaces the stored unmatched-tracks report for a list. Every
+// miss is kept, because the count has to agree with the pull's own report and
+// the album is what tells two same-titled rows apart.
 func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrack) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -86,19 +90,10 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 		return err
 	}
 
-	seen := make(map[TopTrack]bool, len(tracks))
-
 	for _, t := range tracks {
-		t.Plays = 0 // the same track at a different play count is still one row
-		if seen[t] {
-			continue
-		}
-
-		seen[t] = true
-
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO unmatched (list_id, title, artist) VALUES (?, ?, ?)`,
-			listID, t.Title, t.Artist); err != nil {
+			`INSERT INTO unmatched (list_id, title, artist, album, reason) VALUES (?, ?, ?, ?, ?)`,
+			listID, t.Title, t.Artist, t.Album, t.Reason); err != nil {
 			return err
 		}
 	}
@@ -108,7 +103,7 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 
 func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, artist FROM unmatched WHERE list_id = ? ORDER BY id`, listID)
+		`SELECT id, title, artist, album, reason FROM unmatched WHERE list_id = ? ORDER BY id`, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +113,7 @@ func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, er
 
 	for rows.Next() {
 		var u Unmatched
-		if err := rows.Scan(&u.ID, &u.Title, &u.Artist); err != nil {
+		if err := rows.Scan(&u.ID, &u.Title, &u.Artist, &u.Album, &u.Reason); err != nil {
 			return nil, err
 		}
 
@@ -149,6 +144,23 @@ func (s *Store) DismissUnmatched(ctx context.Context, listID, id int64) error {
 	return nil
 }
 
+// migrations change objects schema.sql already created, one version at a time.
+// SQLite's user_version records how far a database got, so every statement here
+// runs exactly once, in process, with no external migration job or tool.
+var migrations = [][]string{
+	{
+		`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE songs ADD COLUMN track_number INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE songs ADD COLUMN disc_number INTEGER NOT NULL DEFAULT 0`,
+	},
+	{
+		`ALTER TABLE unmatched ADD COLUMN album TEXT NOT NULL DEFAULT ''`,
+	},
+	{
+		`ALTER TABLE unmatched ADD COLUMN reason TEXT NOT NULL DEFAULT ''`,
+	},
+}
+
 func openStore(path string) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 
@@ -157,27 +169,55 @@ func openStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
 
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(context.Background(), db); err != nil {
 		_ = db.Close()
 
 		return nil, fmt.Errorf("migrating %s: %w", path, err)
 	}
 
-	// older databases predate these columns; any other failure must surface
-	for _, migration := range []string{
-		`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE songs ADD COLUMN track_number INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE songs ADD COLUMN disc_number INTEGER NOT NULL DEFAULT 0`,
-	} {
-		if _, err := db.Exec(migration); err != nil &&
-			!strings.Contains(err.Error(), "duplicate column name") {
-			_ = db.Close()
+	return &Store{db: db}, nil
+}
 
-			return nil, fmt.Errorf("migrating %s: %w", path, err)
+func migrate(ctx context.Context, db *sql.DB) error {
+	// schema.sql only names the current shape, so replaying it is free and a
+	// fresh database needs no version bookkeeping to start
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+
+	for i := version; i < len(migrations); i++ {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+
+		for _, stmt := range migrations[i] {
+			// a database older than user_version tracking already has these
+			if _, err := tx.ExecContext(ctx, stmt); err != nil &&
+				!strings.Contains(err.Error(), "duplicate column name") {
+				_ = tx.Rollback()
+
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			_ = tx.Rollback()
+
+			return err
+		}
+
+		if err := tx.Commit(); err != nil {
+			return err
 		}
 	}
 
-	return &Store{db: db}, nil
+	return nil
 }
 
 func (s *Store) Setting(ctx context.Context, key string) (string, error) {
@@ -759,4 +799,45 @@ func (s *Store) UndoLast(ctx context.Context, listID int64) (Song, Song, error) 
 
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// Mapping returns the Jellyfin item the user pinned to a chart entry.
+func (s *Store) Mapping(ctx context.Context, title, artist string) (string, error) {
+	var jfID string
+
+	err := s.db.QueryRowContext(ctx,
+		`SELECT jf_id FROM mappings WHERE title = ? AND artist = ?`, title, artist).Scan(&jfID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+
+	return jfID, err
+}
+
+// SetMapping records a hand match so the next pull replays it. A later match
+// for the same chart entry overwrites the earlier one.
+func (s *Store) SetMapping(ctx context.Context, title, artist, jfID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO mappings (title, artist, jf_id) VALUES (?, ?, ?)
+		 ON CONFLICT (title, artist) DO UPDATE SET jf_id = excluded.jf_id,
+			saved_at = datetime('now')`,
+		title, artist, jfID)
+
+	return err
+}
+
+// DeleteMapping drops a pin whose Jellyfin item no longer resolves.
+func (s *Store) DeleteMapping(ctx context.Context, title, artist string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM mappings WHERE title = ? AND artist = ?`, title, artist)
+
+	return err
+}
+
+func (s *Store) Mappings(ctx context.Context) (int, error) {
+	var n int
+
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM mappings`).Scan(&n)
+
+	return n, err
 }

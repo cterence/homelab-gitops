@@ -28,11 +28,16 @@ Flags (env override in parentheses):
   `toplist` k8s Secret (sops key `toplist.toplist.TOPLIST_TOKEN`). The server
   allows 10 failed logins per client per minute; the right token is refused
   while that limit is spent.
+- `--jellyfin-url` (`TOPLIST_JELLYFIN_URL`) — Jellyfin base URL. When set it
+  wins over the one in Settings and the browser cannot override it, so a
+  deployment can pin the server address and leave only the token to the user.
+- `--koito-url` (`TOPLIST_KOITO_URL`) — same for Koito.
 
-Jellyfin credentials, the Koito URL/API key and the Last.fm user/API key are
-entered in the app's Settings screen and stored in the database; only the
-login token comes from the environment. `DELETE /api/settings/{key}` clears a
-stored group (`jellyfin`, `koito`, `lastfm`); saving settings never clears one.
+API keys and the Last.fm account are entered in the app's Settings screen and
+stored in the database; the login token and the two server URLs can come from
+the environment instead. `GET /api/settings` reports a configured URL as
+`locked: true`. `DELETE /api/settings/{key}` clears a stored group
+(`jellyfin`, `koito`, `lastfm`); saving settings never clears one.
 
 ## API
 
@@ -55,7 +60,7 @@ cookie set by `POST /api/login`.
 | POST | `/api/lists` | `{name, source: koito\|lastfm\|jellyfin, top_n, pool_size}` |
 | DELETE | `/api/lists/{id}` | drop a list and everything under it |
 | GET | `/api/lists/{id}/songs` | pool contents |
-| POST | `/api/lists/{id}/songs` | `{jf_id}` manual add |
+| POST | `/api/lists/{id}/songs` | `{jf_id, title?, artist?}` manual add; a title and artist pin the chart entry to that item |
 | PUT | `/api/lists/{id}/songs/{sid}` | `{jf_id}` re-point one song at another Jellyfin item |
 | DELETE | `/api/lists/{id}/songs/{sid}` | manual remove |
 | POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin; `{fill: true}` reads further down the chart until the pool reaches `pool_size` |
@@ -92,6 +97,23 @@ later, or one that a rescan re-created with a new id, rejoins a ranking that
 already started. Data lives in one SQLite file, dumped daily by the
 `sqlite-dump` chart and snapshotted by Velero.
 
+## Hand matches
+
+A pull reads `pool_size` chart entries and matches what it can; the ones it
+cannot are listed under the pool, with a search box to place each by hand.
+Placing one pins the chart text to the Jellyfin item (`mappings`, keyed on
+title and artist), so `Find` is answered once per track rather than once per
+list: the next pull replays the pin before it searches, and a later pick for
+the same title overwrites the earlier one. A pin whose item has disappeared is
+dropped on the next pull, which then searches again. Picking a new item for a
+song that is already pooled only moves the media — that path has no chart text
+left to key on, so it does not pin.
+
+When the pool comes up short, the pool section offers to fill it: that pull
+reads up to `min(2 * pool_size, 500)` chart entries and stops as soon as the
+pool holds `pool_size` songs. It is a remedy, not the default — a plain pull
+reports exactly what the chart's top entries could not match.
+
 ## Development
 
 `nix develop` at the repo root, then from this directory:
@@ -103,4 +125,18 @@ go test ./...                       # offline suite
 
 `web/dist` is gitignored, so `go test` and `golangci-lint` need that UI build
 once; CI does it for you. The Dockerfile rebuilds the UI, so the image never
-serves a stale one.
+serves a stale one. The Go binary embeds `web/dist` at build time, so rebuild
+the binary after the UI build: a running dev server keeps serving whatever it
+embedded when it started.
+
+## Schema
+
+`schema.sql` is embedded and replayed at every start. It only holds
+`CREATE ... IF NOT EXISTS`, so it states the current shape and a new database
+needs no bookkeeping. Changes to objects that already exist are entries in
+`migrations` in `store.go`: `openStore` applies the steps above the database's
+`PRAGMA user_version` inside one transaction per version and bumps it, so a
+step runs exactly once, on the same start that opens the file. No migration job,
+no separate tool, no version to hand-edit; a database that predates
+`user_version` replays the earlier steps harmlessly and is stamped on the way
+through.

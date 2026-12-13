@@ -119,12 +119,21 @@ func pickPair(songs []Song, justPlayed [2]int64) (Song, Song, bool) {
 
 	// redraw until a pair passes the penalties; the cap keeps them
 	// preferences, not rules
-	for attempt := 0; ; attempt++ {
+	for attempt := 0; attempt <= 20; attempt++ {
 		a, b := draw(songs)
-		if attempt >= 20 || pairAcceptable(a, b, prev) {
+		// two rows can still share one Jellyfin item in a pool pulled before
+		// duplicates were dropped, and a song cannot play against itself
+		if a.JfID != "" && a.JfID == b.JfID {
+			continue
+		}
+
+		if attempt == 20 || pairAcceptable(a, b, prev) {
 			return a, b, true
 		}
 	}
+
+	// every row is the same item: there is no pair to draw
+	return Song{}, Song{}, false
 }
 
 // pairAcceptable rolls the repeat penalties: each offence is redrawn with

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -882,5 +883,455 @@ func TestAPIQuickConnect(t *testing.T) {
 
 	if code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect", `{"url":""}`); code != 400 {
 		t.Fatalf("missing url: got %d %s, want 400", code, body)
+	}
+}
+
+func TestAPIJellyfinSearchTrackNumber(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// an untitled track is only identifiable by where it sits in the album
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"x","Name":"Untitled","Album":"()",
+			"Artists":["Sigur Rós"],"IndexNumber":7,"ParentIndexNumber":2,"RunTimeTicks":40000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{"jellyfin_url": jf.URL, "jellyfin_token": "t"} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/jellyfin/search?q=untitled", "")
+	if code != 200 || !strings.Contains(body, `"track":7`) || !strings.Contains(body, `"disc":2`) {
+		t.Fatalf("search results should carry the album position: %d %s", code, body)
+	}
+}
+
+func TestAPIPoolUsesPinnedMatch(t *testing.T) {
+	chart := []string{"Pinned Chart", "Found Song", "Gone Chart"}
+
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+
+		b.WriteString(`{"items":[`)
+
+		for i, title := range chart {
+			if i > 0 {
+				b.WriteString(",")
+			}
+
+			fmt.Fprintf(&b, `{"item":{"title":%q,"artists":[{"name":"DJ"}],"listen_count":9}}`, title)
+		}
+
+		b.WriteString(`],"has_next_page":false}`)
+		_, _ = io.WriteString(w, b.String())
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		// only this chart entry is findable by search
+		case "/Items":
+			if r.URL.Query().Get("SearchTerm") != "Found Song" {
+				_, _ = io.WriteString(w, `{"Items":[]}`)
+
+				return
+			}
+
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"found","Name":"Found Song","Artists":["DJ"],"RunTimeTicks":20000000}]}`)
+		// a pin resolves an item search cannot see
+		case "/Users/u/Items/pinned":
+			_, _ = io.WriteString(w, `{"Id":"pinned","Name":"Pinned Song","Artists":["DJ"],"RunTimeTicks":20000000}`)
+		case "/Users/u/Items/gone":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Pins","source":"koito","top_n":2,"pool_size":3}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	for title, jfID := range map[string]string{"Pinned Chart": "pinned", "Gone Chart": "gone"} {
+		if err := s.store.SetMapping(ctx, title, "DJ", jfID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", "")
+	if code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	var res struct {
+		Added   int `json:"added"`
+		Skipped int `json:"skipped"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Added != 2 || res.Skipped != 1 {
+		t.Fatalf("a pin should resolve what search cannot: %+v", res)
+	}
+
+	// a pin whose item is gone is dropped, so it cannot miss forever
+	if _, err := s.store.Mapping(ctx, "Gone Chart", "DJ"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale pin should be deleted, got %v", err)
+	}
+
+	if _, err := s.store.Mapping(ctx, "Pinned Chart", "DJ"); err != nil {
+		t.Fatalf("a used pin should stay: %v", err)
+	}
+}
+
+func TestAPIAddSongRecordsMapping(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"Id":"x","Name":"Real Song","Artists":["DJ"],"RunTimeTicks":20000000}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Map","source":"jellyfin","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/songs",
+		`{"jf_id":"x","title":"What Does Your Soul Look Like , Pt. 4","artist":"DJ Shadow"}`); code != 201 {
+		t.Fatalf("add song: %d %s", code, body)
+	}
+
+	jfID, err := s.store.Mapping(ctx, "What Does Your Soul Look Like , Pt. 4", "DJ Shadow")
+	if err != nil || jfID != "x" {
+		t.Fatalf("a hand match should be pinned: %q %v", jfID, err)
+	}
+}
+
+func TestAPIURLFromConfig(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/QuickConnect/Initiate" {
+			_, _ = io.WriteString(w, `{"Code":"123456","Secret":"sec"}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"x","Name":"Song","Artists":["A"],"RunTimeTicks":20000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	s.jfURL = jf.URL
+
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	// the token stays in the database, the server address comes from the flag
+	if err := s.store.SetSetting(context.Background(), "jellyfin_token", "t"); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, body := do(t, c, "GET", ts.URL+"/api/jellyfin/search?q=song", ""); code != 200 {
+		t.Fatalf("search should use the configured url: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/settings", "")
+	if code != 200 || !strings.Contains(body, `"url":"`+jf.URL+`"`) || !strings.Contains(body, `"locked":true`) {
+		t.Fatalf("settings should report the configured url as locked: %d %s", code, body)
+	}
+
+	// a body url cannot point the server elsewhere once one is configured
+	if code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect",
+		`{"url":"https://wrong.example"}`); code != 200 {
+		t.Fatalf("quick connect should ignore the body url: %d %s", code, body)
+	}
+}
+
+func TestAPIMissedRowsCarryTheAlbum(t *testing.T) {
+	albums := map[string]string{"/apis/web/v1/album/11": "Reich: Drumming", "/apis/web/v1/album/12": "Six Pianos"}
+
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if title, ok := albums[r.URL.Path]; ok {
+			_, _ = fmt.Fprintf(w, `{"id":0,"title":%q}`, title)
+
+			return
+		}
+
+		// two chart entries that match, two that miss with only an album id
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Found One","artists":[{"name":"A"}],"album_id":1,"listen_count":3}},
+			{"item":{"title":"Found Two","artists":[{"name":"B"}],"album_id":2,"listen_count":2}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":11,"listen_count":2}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":12,"listen_count":1}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the library holds the two findable chart tracks and neither Six Pianos
+		known := map[string]string{"Found One": "A", "Found Two": "B"}
+
+		term := r.URL.Query().Get("SearchTerm")
+
+		artist, ok := known[term]
+		if !ok {
+			_, _ = io.WriteString(w, `{"Items":[]}`)
+
+			return
+		}
+
+		_, _ = fmt.Fprintf(w, `{"Items":[{"Id":%q,"Name":%q,"Artists":[%q],"RunTimeTicks":20000000}]}`,
+			term, term, artist)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Albums","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
+	if code != 200 {
+		t.Fatalf("unmatched: %d %s", code, body)
+	}
+
+	var rows []struct {
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
+		Album  string `json:"album"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 2 {
+		t.Fatalf("both misses should be reported: %s", body)
+	}
+
+	// the two rows are told apart only by the album the chart id names
+	if rows[0].Album != "Reich: Drumming" || rows[1].Album != "Six Pianos" {
+		t.Fatalf("missed rows should carry their album: %+v", rows)
+	}
+}
+
+func TestAPIPoolDropsDuplicateItems(t *testing.T) {
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the same recording sits on two albums, so the chart lists it twice
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":11,"listen_count":9}},
+			{"item":{"title":"Other Song","artists":[{"name":"Someone"}],"album_id":12,"listen_count":8}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":13,"listen_count":7}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// both Six Pianos entries resolve to the one item the library holds
+		if r.URL.Query().Get("SearchTerm") == "Other Song" {
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"other","Name":"Other Song","Artists":["Someone"],"RunTimeTicks":20000000}]}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"singleton","Name":"Six Pianos","Artists":["Steve Reich"],"RunTimeTicks":20000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Dup","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", "")
+	if code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	var res struct {
+		Added     int `json:"added"`
+		Duplicate int `json:"duplicate"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Duplicate != 1 || res.Added != 2 {
+		t.Fatalf("one item, listed twice, enters the pool once: %+v", res)
+	}
+
+	songs, err := s.store.Songs(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]int{}
+	for _, g := range songs {
+		seen[g.JfID]++
+	}
+
+	if seen["singleton"] != 1 {
+		t.Fatalf("a pool must hold one row per jellyfin item: %+v", seen)
+	}
+}
+
+func TestAPIDuplicateEntryStaysResolvable(t *testing.T) {
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/apis/web/v1/album/13" {
+			_, _ = io.WriteString(w, `{"id":13,"title":"Six Pianos"}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":11,"listen_count":9}},
+			{"item":{"title":"Other Song","artists":[{"name":"Someone"}],"album_id":12,"listen_count":8}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":13,"listen_count":7}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("SearchTerm") == "Other Song" {
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"other","Name":"Other Song","Artists":["Someone"],"RunTimeTicks":20000000}]}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"singleton","Name":"Six Pianos","Artists":["Steve Reich"],"RunTimeTicks":20000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Dup","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
+	if code != 200 {
+		t.Fatalf("unmatched: %d %s", code, body)
+	}
+
+	var rows []struct {
+		Title  string `json:"title"`
+		Album  string `json:"album"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	// the dropped entry is still offered, with the album that tells it apart
+	if len(rows) != 1 || rows[0].Reason != "duplicate" || rows[0].Album != "Six Pianos" {
+		t.Fatalf("a deduped entry should stay resolvable by hand: %s", body)
 	}
 }

@@ -11,3 +11,11 @@ export function trackLabel(song) {
   // track numbers repeat across discs, so a multi-disc album needs its disc
   return song.disc > 1 ? `${song.disc}·${n}` : n
 }
+
+// meta joins the parts a row knows and drops the ones it does not, so an
+// untitled track cannot print a separator with nothing in front of it.
+export function meta(...parts) {
+  return parts
+    .filter((p) => p !== undefined && p !== null && String(p).trim() !== '')
+    .join(' · ')
+}

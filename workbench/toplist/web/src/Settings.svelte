@@ -164,8 +164,8 @@
       </div>
     {/if}
 
-    <p class="error" role="alert">{jfErr}</p>
-    <p class="ok" role="status">{jfMsg}</p>
+    {#if jfErr}<p class="error" role="alert">{jfErr}</p>{/if}
+    {#if jfMsg}<p class="ok" role="status">{jfMsg}</p>{/if}
 
     <details class="fallback">
       <summary>Sign in with a password instead</summary>
@@ -215,8 +215,8 @@
           <input id="lkey" type="password" bind:value={lastfmKey} autocomplete="off" />
         </div>
       </div>
-      <p class="error" role="alert">{statsErr}</p>
-      <p class="ok" role="status">{statsMsg}</p>
+      {#if statsErr}<p class="error" role="alert">{statsErr}</p>{/if}
+      {#if statsMsg}<p class="ok" role="status">{statsMsg}</p>{/if}
       <div class="row">
         <button class="btn primary" type="submit">Save</button>
         {#if koitoConnected}
@@ -237,7 +237,6 @@
 <style>
   .connected {
     color: var(--accent);
-    margin: 0;
   }
   .stack {
     display: flex;
@@ -246,10 +245,16 @@
     padding-top: 32px;
     padding-bottom: 64px;
   }
+  /* one rhythm for every card child, so new controls inherit their spacing */
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
   h1,
   h2,
   p {
-    margin: 0 0 14px;
+    margin: 0;
   }
   form {
     display: flex;

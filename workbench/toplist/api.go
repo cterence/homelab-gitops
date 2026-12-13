@@ -21,10 +21,12 @@ import (
 )
 
 type server struct {
-	store   *Store
-	hc      *http.Client
-	token   string
-	limiter loginLimiter
+	store    *Store
+	hc       *http.Client
+	token    string
+	jfURL    string // --jellyfin-url, wins over the saved one
+	koitoURL string // --koito-url, wins over the saved one
+	limiter  loginLimiter
 }
 
 // maxLoginFailures is the number of failed logins allowed per client per minute.
@@ -283,9 +285,15 @@ func (s *server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jellyfin": map[string]any{
-			"url": m["jellyfin_url"], "user": m["jellyfin_user_name"],
+			"url":    configureURL(s.jfURL, m["jellyfin_url"]),
+			"user":   m["jellyfin_user_name"],
+			"locked": s.jfURL != "",
 		},
-		"koito":  map[string]any{"url": m["koito_url"], "key_set": m["koito_key"] != ""},
+		"koito": map[string]any{
+			"url":     configureURL(s.koitoURL, m["koito_url"]),
+			"key_set": m["koito_key"] != "",
+			"locked":  s.koitoURL != "",
+		},
 		"lastfm": map[string]any{"user": m["lastfm_user"], "key_set": m["lastfm_key"] != ""},
 	})
 }
@@ -364,7 +372,7 @@ func (s *server) handleJellyfinLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body.URL = strings.TrimSuffix(body.URL, "/")
+	body.URL = configureURL(s.jfURL, strings.TrimSuffix(body.URL, "/"))
 
 	jf := &jfClient{base: body.URL, hc: s.hc}
 
@@ -409,7 +417,7 @@ func (s *server) handleQuickConnectStart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	body.URL = strings.TrimSuffix(body.URL, "/")
+	body.URL = configureURL(s.jfURL, strings.TrimSuffix(body.URL, "/"))
 	if body.URL == "" {
 		writeError(w, http.StatusBadRequest, "server url is required")
 
@@ -435,7 +443,7 @@ func (s *server) handleQuickConnectPoll(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	body.URL = strings.TrimSuffix(body.URL, "/")
+	body.URL = configureURL(s.jfURL, strings.TrimSuffix(body.URL, "/"))
 
 	jf := &jfClient{base: body.URL, hc: s.hc}
 
@@ -469,7 +477,7 @@ func (s *server) handleQuickConnectPoll(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) handleJellyfinSearch(w http.ResponseWriter, r *http.Request) {
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -486,9 +494,12 @@ func (s *server) handleJellyfinSearch(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(items))
 	for _, i := range items {
 		g := songFromItem(&i)
+		// untitled tracks of one album are only told apart by their position,
+		// so a picker needs the track and disc number
 		out = append(out, map[string]any{
 			"jf_id": g.JfID, "title": g.Title, "artist": g.Artist,
 			"album": g.Album, "year": g.Year, "duration_ms": g.DurationMS,
+			"track": g.TrackNumber, "disc": g.DiscNumber,
 		})
 	}
 
@@ -621,6 +632,10 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		JfID string `json:"jf_id"`
+		// a hand match names the chart entry it resolves, so the next pull
+		// replays it instead of asking again
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
 	}
 	if err := readJSON(r, &body); err != nil || body.JfID == "" {
 		writeError(w, http.StatusBadRequest, "bad request")
@@ -639,7 +654,7 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -661,6 +676,14 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "adding song")
 
 		return
+	}
+
+	if body.Title != "" {
+		if err := s.store.SetMapping(r.Context(), body.Title, body.Artist, body.JfID); err != nil {
+			writeError(w, http.StatusInternalServerError, "saving the match")
+
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{"id": songID})
@@ -731,7 +754,7 @@ func (s *server) handleRematchSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -771,11 +794,12 @@ func (s *server) topTracks(ctx context.Context, source string, limit int) ([]Top
 
 	switch source {
 	case "koito":
-		if m["koito_url"] == "" || m["koito_key"] == "" {
+		base := configureURL(s.koitoURL, m["koito_url"])
+		if base == "" || m["koito_key"] == "" {
 			return nil, errors.New("koito is not configured")
 		}
 
-		return topKoito(ctx, s.hc, m["koito_url"], m["koito_key"], limit)
+		return topKoito(ctx, s.hc, base, m["koito_key"], limit)
 	case "lastfm":
 		if m["lastfm_user"] == "" || m["lastfm_key"] == "" {
 			return nil, errors.New("last.fm is not configured")
@@ -783,7 +807,7 @@ func (s *server) topTracks(ctx context.Context, source string, limit int) ([]Top
 
 		return topLastfm(ctx, s.hc, m["lastfm_key"], m["lastfm_user"], limit)
 	default:
-		jf, err := jfFromSettings(ctx, s.store, s.hc)
+		jf, err := s.jellyfin(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -813,7 +837,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -856,6 +880,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	type matched struct {
 		song *Song
 		miss *TopTrack
+		from *TopTrack
 	}
 
 	found := make([]matched, len(tracks))
@@ -865,9 +890,16 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 	for i, t := range tracks {
 		grp.Go(func() error {
-			item, err := matchTrack(gctx, jf, t)
+			item, err := s.pinnedItem(gctx, jf, t)
 			if err != nil {
-				return fmt.Errorf("searching jellyfin: %w", err)
+				return fmt.Errorf("resolving pinned match: %w", err)
+			}
+
+			if item == nil {
+				item, err = matchTrack(gctx, jf, t)
+				if err != nil {
+					return fmt.Errorf("searching jellyfin: %w", err)
+				}
 			}
 
 			if item == nil {
@@ -882,6 +914,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 			}
 
 			found[i].song = &s
+			found[i].from = &t
 
 			return nil
 		})
@@ -899,6 +932,13 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 	var missed []TopTrack
 
+	// one pool row per Jellyfin item: a chart that lists the same recording
+	// twice, or two spellings the matcher resolves to one item, would otherwise
+	// put a song against itself in a match
+	seen := make(map[string]bool, len(found))
+
+	duplicate := 0
+
 	for _, m := range found {
 		// a filling pull stops reading the chart once the pool is full, so the
 		// unmatched report only lists what stood between the chart top and it
@@ -913,6 +953,22 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 			continue
 		}
+
+		if seen[m.song.JfID] {
+			duplicate++
+
+			// report it anyway: the pool is one short, and a hand match is the
+			// only way to say which item that entry actually means
+			if m.from != nil {
+				dup := *m.from
+				dup.Reason = "duplicate"
+				missed = append(missed, dup)
+			}
+
+			continue
+		}
+
+		seen[m.song.JfID] = true
 
 		songs = append(songs, *m.song)
 	}
@@ -930,6 +986,8 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// the unmatched report persists with the pool until the next pull
+	s.nameMissedAlbums(r.Context(), l.Source, missed)
+
 	if err := s.store.SetUnmatched(r.Context(), id, missed); err != nil {
 		writeError(w, http.StatusInternalServerError, "saving unmatched report")
 
@@ -937,8 +995,75 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"added": len(songs), "skipped": skipped,
+		"added": len(songs), "skipped": skipped, "duplicate": duplicate,
 	})
+}
+
+// pinnedItem returns the Jellyfin item the user matched by hand for this chart
+// entry, or nil when there is no pin or the item is gone.
+func (s *server) pinnedItem(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) {
+	jfID, err := s.store.Mapping(ctx, t.Title, t.Artist)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	item, err := jf.item(ctx, jfID)
+	if errors.Is(err, ErrNotFound) {
+		// the user replaced or removed the item: the pin would keep missing
+		if err := s.store.DeleteMapping(ctx, t.Title, t.Artist); err != nil {
+			return nil, err
+		}
+
+		return nil, nil
+	}
+
+	return item, err
+}
+
+// nameMissedAlbums fills in the album of the chart entries that missed. Only
+// the misses need it: the album is the one thing that tells two rows with the
+// same title and artist apart, and the chart carries just an album id.
+func (s *server) nameMissedAlbums(ctx context.Context, source string, missed []TopTrack) {
+	if source != "koito" {
+		return
+	}
+
+	m, err := s.store.Settings(ctx)
+	if err != nil {
+		return
+	}
+
+	base, key := configureURL(s.koitoURL, m["koito_url"]), m["koito_key"]
+	if base == "" || key == "" {
+		return
+	}
+
+	grp, gctx := errgroup.WithContext(ctx)
+	grp.SetLimit(poolWorkers)
+
+	for i := range missed {
+		if missed[i].Album != "" || missed[i].AlbumID == 0 {
+			continue
+		}
+
+		grp.Go(func() error {
+			title, err := koitoAlbumTitle(gctx, s.hc, base, key, missed[i].AlbumID)
+			if err != nil {
+				// a nameless row still beats a failed pull
+				return nil //nolint:nilerr
+			}
+
+			missed[i].Album = title
+
+			return nil
+		})
+	}
+
+	_ = grp.Wait()
 }
 
 func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
@@ -958,7 +1083,10 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, len(rows))
 	for i, u := range rows {
-		out[i] = map[string]any{"id": u.ID, "title": u.Title, "artist": u.Artist}
+		out[i] = map[string]any{
+			"id": u.ID, "title": u.Title, "artist": u.Artist, "album": u.Album,
+			"reason": u.Reason,
+		}
 	}
 
 	writeJSON(w, http.StatusOK, out)
@@ -1272,7 +1400,7 @@ func (s *server) songAndJf(r *http.Request) (*Song, *jfClient, error) {
 		return nil, nil, err
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		return nil, nil, err
 	}

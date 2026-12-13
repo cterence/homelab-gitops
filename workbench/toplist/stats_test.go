@@ -67,3 +67,36 @@ func TestMatchTrackTidiesPunctuation(t *testing.T) {
 		t.Fatalf("matched the wrong item: %+v", item)
 	}
 }
+
+func TestTitleStem(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"part abbreviation", "What Does Your Soul Look Like , Pt. 4", "What Does Your Soul Look Like"},
+		{"part spelled out", "What Does Your Soul Look Like, Part 4", "What Does Your Soul Look Like"},
+		{"volume", "Selected Ambient Works, Vol. 2", "Selected Ambient Works"},
+		{"bracketed", "X (Pt. 2)", "X"},
+		{"no number", "Six Pianos", "Six Pianos"},
+		{"number is the title", "Part 4", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := titleStem(tt.in); got != tt.want {
+				t.Fatalf("titleStem(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMatchScorePartSuffix(t *testing.T) {
+	item := jfItem{Name: "What Does Your Soul Look Like, Part 4", Artists: []string{"DJ Shadow"}}
+	chart := TopTrack{Title: "What Does Your Soul Look Like , Pt. 4", Artist: "DJ Shadow"}
+
+	// the library writes "Part 4", the chart "Pt. 4": the stem decides it
+	if got := matchScore(item, chart); got < 3 {
+		t.Fatalf("part suffix should still score a match: got %d", got)
+	}
+}
