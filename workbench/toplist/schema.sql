@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS unmatched (
   title   TEXT NOT NULL,
   artist  TEXT NOT NULL,
   album   TEXT NOT NULL DEFAULT '',      -- only when the chart source knows it
-  reason  TEXT NOT NULL DEFAULT ''       -- "duplicate" when the item is already pooled
+  reason  TEXT NOT NULL DEFAULT '',      -- "duplicate" when the item is already pooled
+  matched TEXT NOT NULL DEFAULT ''       -- duplicate rows: the pooled item's display line
 );
 
 -- A chart entry the user matched by hand, so the next pull resolves it the

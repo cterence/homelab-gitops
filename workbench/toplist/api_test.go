@@ -1324,16 +1324,19 @@ func TestAPIDuplicateEntryStaysResolvable(t *testing.T) {
 	}
 
 	var rows []struct {
-		Title  string `json:"title"`
-		Album  string `json:"album"`
-		Reason string `json:"reason"`
+		Title   string `json:"title"`
+		Album   string `json:"album"`
+		Reason  string `json:"reason"`
+		Matched string `json:"matched"`
 	}
 	if err := json.Unmarshal([]byte(body), &rows); err != nil {
 		t.Fatal(err)
 	}
 
 	// the dropped entry is still offered, with the album that tells it apart
-	if len(rows) != 1 || rows[0].Reason != "duplicate" || rows[0].Album != "Six Pianos" {
+	// and the pool item it resolved to
+	if len(rows) != 1 || rows[0].Reason != "duplicate" || rows[0].Album != "Six Pianos" ||
+		rows[0].Matched != "Six Pianos · Steve Reich" {
 		t.Fatalf("a deduped entry should stay resolvable by hand: %s", body)
 	}
 }

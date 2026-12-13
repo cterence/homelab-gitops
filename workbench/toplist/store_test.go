@@ -44,7 +44,8 @@ func TestSetUnmatchedKeepsRepeats(t *testing.T) {
 	// the album is what tells two same-titled rows apart
 	same := []TopTrack{
 		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Reich: Drumming"},
-		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Six Pianos"},
+		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Six Pianos", Reason: "duplicate",
+			Matched: "Six Pianos · Steve Reich · Reich: Drumming"},
 		{Title: "Other", Artist: "Someone"},
 	}
 
@@ -63,6 +64,10 @@ func TestSetUnmatchedKeepsRepeats(t *testing.T) {
 
 	if rows[0].Album != "Reich: Drumming" || rows[1].Album != "Six Pianos" {
 		t.Fatalf("the album should be stored: %+v", rows)
+	}
+
+	if rows[1].Matched != "Six Pianos · Steve Reich · Reich: Drumming" {
+		t.Fatalf("the matched item should be stored: %+v", rows)
 	}
 }
 

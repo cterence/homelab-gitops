@@ -972,6 +972,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 			if m.from != nil {
 				dup := *m.from
 				dup.Reason = "duplicate"
+				dup.Matched = matchedLine(*m.song)
 				missed = append(missed, dup)
 			}
 
@@ -1069,7 +1070,7 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 	for i, u := range rows {
 		out[i] = map[string]any{
 			"id": u.ID, "title": u.Title, "artist": u.Artist, "album": u.Album,
-			"reason": u.Reason,
+			"reason": u.Reason, "matched": u.Matched,
 		}
 	}
 

@@ -77,6 +77,8 @@ type Unmatched struct {
 	// Reason is "duplicate" for a chart entry that resolved to an item the pool
 	// already holds; empty means Jellyfin held nothing for it.
 	Reason string
+	// Matched is the pooled item's display line, set on duplicate rows only.
+	Matched string
 }
 
 // SetUnmatched replaces the stored unmatched-tracks report for a list. Every
@@ -95,8 +97,8 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 
 	for _, t := range tracks {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO unmatched (list_id, title, artist, album, reason) VALUES (?, ?, ?, ?, ?)`,
-			listID, t.Title, t.Artist, t.Album, t.Reason); err != nil {
+			`INSERT INTO unmatched (list_id, title, artist, album, reason, matched) VALUES (?, ?, ?, ?, ?, ?)`,
+			listID, t.Title, t.Artist, t.Album, t.Reason, t.Matched); err != nil {
 			return err
 		}
 	}
@@ -106,7 +108,7 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 
 func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, artist, album, reason FROM unmatched WHERE list_id = ? ORDER BY id`, listID)
+		`SELECT id, title, artist, album, reason, matched FROM unmatched WHERE list_id = ? ORDER BY id`, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +118,7 @@ func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, er
 
 	for rows.Next() {
 		var u Unmatched
-		if err := rows.Scan(&u.ID, &u.Title, &u.Artist, &u.Album, &u.Reason); err != nil {
+		if err := rows.Scan(&u.ID, &u.Title, &u.Artist, &u.Album, &u.Reason, &u.Matched); err != nil {
 			return nil, err
 		}
 
@@ -161,6 +163,9 @@ var migrations = [][]string{
 	},
 	{
 		`ALTER TABLE unmatched ADD COLUMN reason TEXT NOT NULL DEFAULT ''`,
+	},
+	{
+		`ALTER TABLE unmatched ADD COLUMN matched TEXT NOT NULL DEFAULT ''`,
 	},
 }
 

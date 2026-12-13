@@ -154,8 +154,8 @@
   // a pull that matched everything has nothing to report about misses
   function pooled(res) {
     const notes = []
-    if (res.skipped) notes.push(`${res.skipped} unmatched in Jellyfin`)
-    if (res.duplicate) notes.push(`${res.duplicate} already in the pool`)
+    if (res.skipped) notes.push(`${res.skipped} found no song`)
+    if (res.duplicate) notes.push(`${res.duplicate} matched a pooled song`)
 
     return notes.length
       ? `Pooled ${res.added} songs (${notes.join(', ')})`
@@ -582,8 +582,8 @@
         Candidate pool
         <span class="muted facts">
           <span>{songs.length} songs</span>
-          {#if missed.length}<span>{missed.length} unmatched</span>{/if}
-          {#if duped.length}<span>{duped.length} already pooled</span>{/if}
+          {#if missed.length}<span>{missed.length} found no song</span>{/if}
+          {#if duped.length}<span>{duped.length} matched a pooled song</span>{/if}
           {#if list.status === 'active'}<span>frozen</span>{/if}
         </span>
       </summary>
@@ -591,9 +591,10 @@
       {#if list.status === 'pooling' && missed.length}
         <details class="umblock">
           <summary>
-            Not in the pool
+            Jellyfin found no song
             <span class="muted">{missed.length === 1 ? '1 chart entry' : `${missed.length} chart entries`}</span>
           </summary>
+          <p class="muted">Jellyfin search found nothing for these entries. Find picks a song by hand. Dismiss leaves the entry out of the pool.</p>
           {#each missed as u (u.id)}
             <div class="umrow">
               <span class="titles">
@@ -612,17 +613,19 @@
       {#if list.status === 'pooling' && duped.length}
         <details class="umblock">
           <summary>
-            Mapping to a song already in the pool
+            Matched a song already in the pool
             <span class="muted">{duped.length === 1 ? '1 chart entry' : `${duped.length} chart entries`}</span>
           </summary>
+          <p class="muted">Each entry resolved to the pooled song shown on its row. Pick another recording when the chart means a different one.</p>
           {#each duped as u (u.id)}
             <div class="umrow">
               <span class="titles">
                 <span>{u.title || 'Untitled'}</span>
                 <span class="muted">{meta(u.artist, u.album)}</span>
+                {#if u.matched}<span class="muted">matched to {u.matched}</span>{/if}
               </span>
               <span class="row">
-                <button class="btn" on:click={() => openFindUnmatched(u)}>Change</button>
+                <button class="btn" on:click={() => openFindUnmatched(u)}>Pick another</button>
                 <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
               </span>
             </div>
