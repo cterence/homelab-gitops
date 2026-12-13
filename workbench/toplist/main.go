@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,11 +24,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var (
-		port  string
-		db    string
-		token string
-	)
+	var cfg config
 
 	cmd := &cli.Command{
 		Name:    "toplist",
@@ -39,24 +36,36 @@ func main() {
 				Usage:       "HTTP listen port",
 				Value:       "8080",
 				Sources:     cli.NewValueSourceChain(cli.EnvVar("PORT")),
-				Destination: &port,
+				Destination: &cfg.port,
 			},
 			&cli.StringFlag{
 				Name:        "db",
 				Usage:       "path to the SQLite database",
 				Value:       "/data/toplist.db",
 				Sources:     cli.NewValueSourceChain(cli.EnvVar("TOPLIST_DB")),
-				Destination: &db,
+				Destination: &cfg.db,
 			},
 			&cli.StringFlag{
 				Name:        "token",
 				Usage:       "single-user login token",
 				Sources:     cli.NewValueSourceChain(cli.EnvVar("TOPLIST_TOKEN")),
-				Destination: &token,
+				Destination: &cfg.token,
+			},
+			&cli.StringFlag{
+				Name:        "jellyfin-url",
+				Usage:       "Jellyfin server URL; overrides the one saved in Settings",
+				Sources:     cli.NewValueSourceChain(cli.EnvVar("TOPLIST_JELLYFIN_URL")),
+				Destination: &cfg.jellyfinURL,
+			},
+			&cli.StringFlag{
+				Name:        "koito-url",
+				Usage:       "Koito server URL; overrides the one saved in Settings",
+				Sources:     cli.NewValueSourceChain(cli.EnvVar("TOPLIST_KOITO_URL")),
+				Destination: &cfg.koitoURL,
 			},
 		},
 		Action: func(ctx context.Context, _ *cli.Command) error {
-			return serve(ctx, port, db, token)
+			return serve(ctx, cfg)
 		},
 	}
 
@@ -66,23 +75,30 @@ func main() {
 	}
 }
 
-func serve(ctx context.Context, port, dbPath, token string) error {
+// config is what the command line and the environment settle before serving.
+type config struct {
+	port, db, token, jellyfinURL, koitoURL string
+}
+
+func serve(ctx context.Context, cfg config) error {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
-	if token == "" {
+	if cfg.token == "" {
 		return errors.New("a login token is required: set TOPLIST_TOKEN or pass --token")
 	}
 
-	store, err := openStore(dbPath)
+	store, err := openStore(cfg.db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = store.Close() }()
 
 	srv := &server{
-		store: store,
-		hc:    &http.Client{Timeout: 30 * time.Second},
-		token: token,
+		store:    store,
+		hc:       &http.Client{Timeout: 30 * time.Second},
+		token:    cfg.token,
+		jfURL:    strings.TrimSuffix(cfg.jellyfinURL, "/"),
+		koitoURL: strings.TrimSuffix(cfg.koitoURL, "/"),
 	}
 
 	static, err := fs.Sub(distFS, "web/dist")
@@ -94,7 +110,7 @@ func serve(ctx context.Context, port, dbPath, token string) error {
 	mux.Handle("/", noCache(http.FileServerFS(static)))
 
 	httpSrv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              ":" + cfg.port,
 		Handler:           logRequests(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       60 * time.Second,
@@ -105,7 +121,7 @@ func serve(ctx context.Context, port, dbPath, token string) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.ListenAndServe() }()
 
-	slog.Info("listening", "addr", httpSrv.Addr, "db", dbPath)
+	slog.Info("listening", "addr", httpSrv.Addr, "db", cfg.db)
 
 	select {
 	case err := <-errCh:

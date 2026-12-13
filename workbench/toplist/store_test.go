@@ -28,7 +28,7 @@ func seedList(t *testing.T, store *Store, name string, n int) int64 {
 	return id
 }
 
-func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
+func TestSetUnmatchedKeepsRepeats(t *testing.T) {
 	store, err := openStore(t.TempDir() + "/store.db")
 	if err != nil {
 		t.Fatal(err)
@@ -40,11 +40,15 @@ func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
 
 	id := seedList(t, store, "um", 1)
 
-	// the chart lists the same track twice; nothing in the payload tells the
-	// two rows apart, so storing both would only offer an unusable choice
-	twice := TopTrack{Title: "Six Pianos", Artist: "Steve Reich"}
+	// one row per miss: the count has to agree with what the pull reported, and
+	// the album is what tells two same-titled rows apart
+	same := []TopTrack{
+		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Reich: Drumming"},
+		{Title: "Six Pianos", Artist: "Steve Reich", Album: "Six Pianos"},
+		{Title: "Other", Artist: "Someone"},
+	}
 
-	if err := store.SetUnmatched(ctx, id, []TopTrack{twice, twice, {Title: "Other", Artist: "Someone"}}); err != nil {
+	if err := store.SetUnmatched(ctx, id, same); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,8 +57,12 @@ func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(rows) != 2 {
-		t.Fatalf("repeated tracks should collapse: got %d rows %+v", len(rows), rows)
+	if len(rows) != 3 {
+		t.Fatalf("every miss should keep its row: got %d rows %+v", len(rows), rows)
+	}
+
+	if rows[0].Album != "Reich: Drumming" || rows[1].Album != "Six Pianos" {
+		t.Fatalf("the album should be stored: %+v", rows)
 	}
 }
 

@@ -1052,3 +1052,45 @@ func TestAPIAddSongRecordsMapping(t *testing.T) {
 		t.Fatalf("a hand match should be pinned: %q %v", jfID, err)
 	}
 }
+
+func TestAPIURLFromConfig(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/QuickConnect/Initiate" {
+			_, _ = io.WriteString(w, `{"Code":"123456","Secret":"sec"}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"x","Name":"Song","Artists":["A"],"RunTimeTicks":20000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	s.jfURL = jf.URL
+
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	// the token stays in the database, the server address comes from the flag
+	if err := s.store.SetSetting(context.Background(), "jellyfin_token", "t"); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, body := do(t, c, "GET", ts.URL+"/api/jellyfin/search?q=song", ""); code != 200 {
+		t.Fatalf("search should use the configured url: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/settings", "")
+	if code != 200 || !strings.Contains(body, `"url":"`+jf.URL+`"`) || !strings.Contains(body, `"locked":true`) {
+		t.Fatalf("settings should report the configured url as locked: %d %s", code, body)
+	}
+
+	// a body url cannot point the server elsewhere once one is configured
+	if code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect",
+		`{"url":"https://wrong.example"}`); code != 200 {
+		t.Fatalf("quick connect should ignore the body url: %d %s", code, body)
+	}
+}

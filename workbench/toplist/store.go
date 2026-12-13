@@ -70,11 +70,12 @@ type Unmatched struct {
 	ListID int64
 	Title  string
 	Artist string
+	Album  string
 }
 
-// SetUnmatched replaces the stored unmatched-tracks report for a list. A track
-// the chart lists twice is stored once: the payload carries nothing that would
-// tell the two rows apart, so a second row is only an unusable choice.
+// SetUnmatched replaces the stored unmatched-tracks report for a list. Every
+// miss is kept, because the count has to agree with the pull's own report and
+// the album is what tells two same-titled rows apart.
 func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrack) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -86,19 +87,10 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 		return err
 	}
 
-	seen := make(map[TopTrack]bool, len(tracks))
-
 	for _, t := range tracks {
-		t.Plays = 0 // the same track at a different play count is still one row
-		if seen[t] {
-			continue
-		}
-
-		seen[t] = true
-
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO unmatched (list_id, title, artist) VALUES (?, ?, ?)`,
-			listID, t.Title, t.Artist); err != nil {
+			`INSERT INTO unmatched (list_id, title, artist, album) VALUES (?, ?, ?, ?)`,
+			listID, t.Title, t.Artist, t.Album); err != nil {
 			return err
 		}
 	}
@@ -108,7 +100,7 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 
 func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, artist FROM unmatched WHERE list_id = ? ORDER BY id`, listID)
+		`SELECT id, title, artist, album FROM unmatched WHERE list_id = ? ORDER BY id`, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +110,7 @@ func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, er
 
 	for rows.Next() {
 		var u Unmatched
-		if err := rows.Scan(&u.ID, &u.Title, &u.Artist); err != nil {
+		if err := rows.Scan(&u.ID, &u.Title, &u.Artist, &u.Album); err != nil {
 			return nil, err
 		}
 
@@ -157,6 +149,9 @@ var migrations = [][]string{
 		`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE songs ADD COLUMN track_number INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE songs ADD COLUMN disc_number INTEGER NOT NULL DEFAULT 0`,
+	},
+	{
+		`ALTER TABLE unmatched ADD COLUMN album TEXT NOT NULL DEFAULT ''`,
 	},
 }
 

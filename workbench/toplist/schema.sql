@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS unmatched (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
   title   TEXT NOT NULL,
-  artist  TEXT NOT NULL
+  artist  TEXT NOT NULL,
+  album   TEXT NOT NULL DEFAULT ''       -- only when the chart source knows it
 );
 
 -- A chart entry the user matched by hand, so the next pull resolves it the

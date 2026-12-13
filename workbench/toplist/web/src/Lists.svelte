@@ -1,7 +1,7 @@
 <script>
   import { createEventDispatcher, onMount, tick } from 'svelte'
   import { api } from './api.js'
-  import { statusLabel } from './labels.js'
+  import { meta, statusLabel } from './labels.js'
 
   const dispatch = createEventDispatcher()
 
@@ -154,8 +154,13 @@
               <span class="badge {l.status}">{statusLabel(l.status)}</span>
             </span>
             <span class="muted">
-              {l.source} · top {l.top_n} · {l.songs} songs · {l.matches} matches
-              {#if l.status === 'active'}· stable {l.stable_streak}/{l.stable_limit}{/if}
+              {meta(
+                l.source,
+                `top ${l.top_n}`,
+                `${l.songs} songs`,
+                `${l.matches} matches`,
+                l.status === 'active' ? `stable ${l.stable_streak}/${l.stable_limit}` : '',
+              )}
             </span>
           </button>
           <button

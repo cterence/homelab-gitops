@@ -2,7 +2,7 @@
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
   import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-svelte'
   import { api } from './api.js'
-  import { statusLabel, trackLabel } from './labels.js'
+  import { meta, statusLabel, trackLabel } from './labels.js'
 
   const dispatch = createEventDispatcher()
 
@@ -92,7 +92,7 @@
     busy = true
     try {
       const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
-      msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+      msg = pooled(res)
       await refresh()
       // pool is filled: collapse it so Start ranking is the obvious next step
       poolOpen = false
@@ -109,12 +109,19 @@
     busy = true
     try {
       const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST', body: { fill: true } })
-      msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+      msg = pooled(res)
       await refresh()
     } catch (e) {
       fail(e)
     }
     busy = false
+  }
+
+  // a pull that matched everything has nothing to report about misses
+  function pooled(res) {
+    return res.skipped
+      ? `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+      : `Pooled ${res.added} songs`
   }
 
   async function dismissUnmatched(u) {
@@ -439,8 +446,13 @@
     <h1>{list.name}</h1>
     <p class="muted">
       <span class="badge {list.status}">{statusLabel(list.status)}</span>
-      {list.source} · top {list.top_n} · {list.songs} songs · {list.matches} matches
-      {#if list.status === 'active'}· top {list.top_n} stable for {list.stable_streak}/{list.stable_limit} matches{/if}
+      {meta(
+        list.source,
+        `top ${list.top_n}`,
+        `${list.songs} songs`,
+        `${list.matches} matches`,
+        list.status === 'active' ? `stable for ${list.stable_streak}/${list.stable_limit} matches` : '',
+      )}
     </p>
   </header>
 
@@ -508,7 +520,12 @@
   {#if list.status !== 'done'}
     <details class="card" bind:open={poolOpen}>
       <summary>
-        Candidate pool · {songs.length} songs{#if unmatched.length} · {unmatched.length} unmatched{/if}{#if list.status === 'active'} · frozen{/if}
+        {meta(
+          'Candidate pool',
+          `${songs.length} songs`,
+          unmatched.length ? `${unmatched.length} unmatched` : '',
+          list.status === 'active' ? 'frozen' : '',
+        )}
       </summary>
 
       {#if list.status === 'pooling' && unmatched.length}
@@ -517,8 +534,8 @@
           {#each unmatched as u (u.id)}
             <div class="umrow">
               <span class="titles">
-                <span>{u.title}</span>
-                <span class="muted">{u.artist}</span>
+                <span>{u.title || 'Untitled'}</span>
+                <span class="muted">{meta(u.artist, u.album)}</span>
               </span>
               <span class="row">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
@@ -557,7 +574,7 @@
               {#each results as r (r.jf_id)}
                 <button class="result" on:click={() => add(r.jf_id)}>
                   <span>{r.title}</span>
-                  <span class="muted">{r.artist} · {r.album}</span>
+                  <span class="muted">{meta(r.artist, r.album)}</span>
                 </button>
               {/each}
             </div>
@@ -658,8 +675,11 @@
         <div>
           <h2>{findTarget.song ? 'Match this song in Jellyfin' : 'Match a song'}</h2>
           <p class="muted">
-            {findTarget.title}{#if findTarget.artist} · {findTarget.artist}{/if}
-            {#if findTarget.song && trackLabel(findTarget.song)}· track {trackLabel(findTarget.song)}{/if}
+            {meta(
+              findTarget.title,
+              findTarget.artist,
+              findTarget.song && trackLabel(findTarget.song) ? `track ${trackLabel(findTarget.song)}` : '',
+            )}
           </p>
         </div>
 
@@ -682,7 +702,7 @@
               <span>
                 {#if trackLabel(r)}<span class="trk">{trackLabel(r)}</span>{/if}{r.title}
               </span>
-              <span class="muted">{r.artist} · {r.album}</span>
+              <span class="muted">{meta(r.artist, r.album)}</span>
             </button>
           {:else}
             <p class="muted">

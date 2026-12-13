@@ -53,22 +53,35 @@ type jfClient struct {
 	hc     *http.Client
 }
 
-func jfFromSettings(ctx context.Context, st *Store, hc *http.Client) (*jfClient, error) {
-	m, err := st.Settings(ctx)
+// jellyfin builds a client from the stored token and whichever server address
+// wins: the flag, when a deployment pins one, otherwise what Settings holds.
+func (s *server) jellyfin(ctx context.Context) (*jfClient, error) {
+	m, err := s.store.Settings(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	if m["jellyfin_url"] == "" || m["jellyfin_token"] == "" {
+	base := configureURL(s.jfURL, m["jellyfin_url"])
+	if base == "" || m["jellyfin_token"] == "" {
 		return nil, errors.New("jellyfin is not connected")
 	}
 
 	return &jfClient{
-		base:   m["jellyfin_url"],
+		base:   base,
 		token:  m["jellyfin_token"],
 		userID: m["jellyfin_user_id"],
-		hc:     hc,
+		hc:     s.hc,
 	}, nil
+}
+
+// configureURL prefers the configured address, so a server named on the command
+// line cannot be pointed elsewhere from the browser.
+func configureURL(configured, stored string) string {
+	if configured != "" {
+		return configured
+	}
+
+	return stored
 }
 
 // login authenticates against Jellyfin and returns the access token.

@@ -21,10 +21,12 @@ import (
 )
 
 type server struct {
-	store   *Store
-	hc      *http.Client
-	token   string
-	limiter loginLimiter
+	store    *Store
+	hc       *http.Client
+	token    string
+	jfURL    string // --jellyfin-url, wins over the saved one
+	koitoURL string // --koito-url, wins over the saved one
+	limiter  loginLimiter
 }
 
 // maxLoginFailures is the number of failed logins allowed per client per minute.
@@ -283,9 +285,15 @@ func (s *server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jellyfin": map[string]any{
-			"url": m["jellyfin_url"], "user": m["jellyfin_user_name"],
+			"url":    configureURL(s.jfURL, m["jellyfin_url"]),
+			"user":   m["jellyfin_user_name"],
+			"locked": s.jfURL != "",
 		},
-		"koito":  map[string]any{"url": m["koito_url"], "key_set": m["koito_key"] != ""},
+		"koito": map[string]any{
+			"url":     configureURL(s.koitoURL, m["koito_url"]),
+			"key_set": m["koito_key"] != "",
+			"locked":  s.koitoURL != "",
+		},
 		"lastfm": map[string]any{"user": m["lastfm_user"], "key_set": m["lastfm_key"] != ""},
 	})
 }
@@ -364,7 +372,7 @@ func (s *server) handleJellyfinLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body.URL = strings.TrimSuffix(body.URL, "/")
+	body.URL = configureURL(s.jfURL, strings.TrimSuffix(body.URL, "/"))
 
 	jf := &jfClient{base: body.URL, hc: s.hc}
 
@@ -409,7 +417,7 @@ func (s *server) handleQuickConnectStart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	body.URL = strings.TrimSuffix(body.URL, "/")
+	body.URL = configureURL(s.jfURL, strings.TrimSuffix(body.URL, "/"))
 	if body.URL == "" {
 		writeError(w, http.StatusBadRequest, "server url is required")
 
@@ -435,7 +443,7 @@ func (s *server) handleQuickConnectPoll(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	body.URL = strings.TrimSuffix(body.URL, "/")
+	body.URL = configureURL(s.jfURL, strings.TrimSuffix(body.URL, "/"))
 
 	jf := &jfClient{base: body.URL, hc: s.hc}
 
@@ -469,7 +477,7 @@ func (s *server) handleQuickConnectPoll(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) handleJellyfinSearch(w http.ResponseWriter, r *http.Request) {
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -646,7 +654,7 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -746,7 +754,7 @@ func (s *server) handleRematchSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -786,11 +794,12 @@ func (s *server) topTracks(ctx context.Context, source string, limit int) ([]Top
 
 	switch source {
 	case "koito":
-		if m["koito_url"] == "" || m["koito_key"] == "" {
+		base := configureURL(s.koitoURL, m["koito_url"])
+		if base == "" || m["koito_key"] == "" {
 			return nil, errors.New("koito is not configured")
 		}
 
-		return topKoito(ctx, s.hc, m["koito_url"], m["koito_key"], limit)
+		return topKoito(ctx, s.hc, base, m["koito_key"], limit)
 	case "lastfm":
 		if m["lastfm_user"] == "" || m["lastfm_key"] == "" {
 			return nil, errors.New("last.fm is not configured")
@@ -798,7 +807,7 @@ func (s *server) topTracks(ctx context.Context, source string, limit int) ([]Top
 
 		return topLastfm(ctx, s.hc, m["lastfm_key"], m["lastfm_user"], limit)
 	default:
-		jf, err := jfFromSettings(ctx, s.store, s.hc)
+		jf, err := s.jellyfin(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -828,7 +837,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -1005,7 +1014,9 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, len(rows))
 	for i, u := range rows {
-		out[i] = map[string]any{"id": u.ID, "title": u.Title, "artist": u.Artist}
+		out[i] = map[string]any{
+			"id": u.ID, "title": u.Title, "artist": u.Artist, "album": u.Album,
+		}
 	}
 
 	writeJSON(w, http.StatusOK, out)
@@ -1319,7 +1330,7 @@ func (s *server) songAndJf(r *http.Request) (*Song, *jfClient, error) {
 		return nil, nil, err
 	}
 
-	jf, err := jfFromSettings(r.Context(), s.store, s.hc)
+	jf, err := s.jellyfin(r.Context())
 	if err != nil {
 		return nil, nil, err
 	}

@@ -28,11 +28,16 @@ Flags (env override in parentheses):
   `toplist` k8s Secret (sops key `toplist.toplist.TOPLIST_TOKEN`). The server
   allows 10 failed logins per client per minute; the right token is refused
   while that limit is spent.
+- `--jellyfin-url` (`TOPLIST_JELLYFIN_URL`) — Jellyfin base URL. When set it
+  wins over the one in Settings and the browser cannot override it, so a
+  deployment can pin the server address and leave only the token to the user.
+- `--koito-url` (`TOPLIST_KOITO_URL`) — same for Koito.
 
-Jellyfin credentials, the Koito URL/API key and the Last.fm user/API key are
-entered in the app's Settings screen and stored in the database; only the
-login token comes from the environment. `DELETE /api/settings/{key}` clears a
-stored group (`jellyfin`, `koito`, `lastfm`); saving settings never clears one.
+API keys and the Last.fm account are entered in the app's Settings screen and
+stored in the database; the login token and the two server URLs can come from
+the environment instead. `GET /api/settings` reports a configured URL as
+`locked: true`. `DELETE /api/settings/{key}` clears a stored group
+(`jellyfin`, `koito`, `lastfm`); saving settings never clears one.
 
 ## API
 
