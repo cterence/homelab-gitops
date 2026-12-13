@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { ArrowRight, Pause, Play, Search, SkipBack, SkipForward, X } from '@lucide/svelte'
+  import { ArrowRight, ChevronDown, Pause, Play, Search, SkipBack, SkipForward, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { meta, statusLabel, trackLabel } from './labels.js'
   import { needsSeek } from './playback.js'
@@ -585,6 +585,7 @@
           {#if missed.length}<span>{missed.length} found no song</span>{/if}
           {#if duped.length}<span>{duped.length} matched a pooled song</span>{/if}
           {#if list.status === 'active'}<span>frozen</span>{/if}
+          <span class="chev" aria-hidden="true"><ChevronDown size={16} /></span>
         </span>
       </summary>
 
@@ -593,8 +594,9 @@
           <summary>
             Jellyfin found no song
             <span class="muted">{missed.length === 1 ? '1 chart entry' : `${missed.length} chart entries`}</span>
+            <span class="chev" aria-hidden="true"><ChevronDown size={16} /></span>
           </summary>
-          <p class="muted">Jellyfin search found nothing for these entries. Find picks a song by hand. Dismiss leaves the entry out of the pool.</p>
+          <p class="muted">Jellyfin search found nothing for these entries. Find picks a song by hand. Skip leaves the entry out of the pool.</p>
           {#each missed as u (u.id)}
             <div class="umrow">
               <div class="pin">
@@ -606,7 +608,7 @@
               </div>
               <span class="row actions">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
-                <button class="btn danger iconbtn" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
+                <button class="btn danger" on:click={() => dismissUnmatched(u)} title="Leave this entry out of the pool">Skip</button>
               </span>
             </div>
           {/each}
@@ -618,8 +620,12 @@
           <summary>
             Matched a song already in the pool
             <span class="muted">{duped.length === 1 ? '1 chart entry' : `${duped.length} chart entries`}</span>
+            <span class="chev" aria-hidden="true"><ChevronDown size={16} /></span>
           </summary>
-          <p class="muted">Each entry resolved to the pooled song shown on its row. Pick another recording when the chart means a different one.</p>
+          <p class="muted">
+            Each entry resolved to the pooled song shown on its row. Confirm clears the row; the pool keeps the recording.
+            Pick another when the chart means a different one. Every pull rebuilds this report: a cleared row returns while the chart still lists the entry.
+          </p>
           {#each duped as u (u.id)}
             <div class="umrow">
               <div class="pin">
@@ -643,7 +649,7 @@
               </div>
               <span class="row actions">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Pick another</button>
-                <button class="btn danger iconbtn" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
+                <button class="btn" on:click={() => dismissUnmatched(u)} title="The match is right; clear the row">Confirm</button>
               </span>
             </div>
           {/each}
@@ -1013,6 +1019,24 @@
   .umblock summary {
     font-weight: 400;
     color: var(--muted);
+  }
+  .umblock summary:hover,
+  .umblock summary:hover .chev {
+    color: var(--ink);
+  }
+  /* a summary states its own open state, so the chevron must too */
+  .chev {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-left: auto;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+  .facts .chev {
+    margin-left: 16px;
+  }
+  details[open] > summary .chev {
+    transform: rotate(180deg);
   }
   .umrow {
     display: flex;
