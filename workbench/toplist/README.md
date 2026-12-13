@@ -57,7 +57,7 @@ cookie set by `POST /api/login`.
 | POST | `/api/jellyfin/login` | `{url, username, password}` → stores Jellyfin token (fallback when Quick Connect is off) |
 | GET | `/api/jellyfin/search?q=` | Jellyfin audio search |
 | GET | `/api/lists` | all lists with status and match counts |
-| POST | `/api/lists` | `{name, source: koito\|lastfm\|jellyfin, top_n, pool_size}` |
+| POST | `/api/lists` | `{name, source: koito\|lastfm\|jellyfin, top_n, pool_size}`; `top_n` is clamped to `pool_size` |
 | DELETE | `/api/lists/{id}` | drop a list and everything under it |
 | GET | `/api/lists/{id}/songs` | pool contents |
 | POST | `/api/lists/{id}/songs` | `{jf_id, title?, artist?}` manual add; a title and artist pin the chart entry to that item |
@@ -71,10 +71,9 @@ cookie set by `POST /api/login`.
 | POST | `/api/lists/{id}/undo` | drop last match, replay the rest |
 | POST | `/api/lists/{id}/reset` | wipe the matches, keep the pool |
 | POST | `/api/lists/{id}/finish` | lock the list |
-| GET | `/api/lists/{id}/ranking` | songs ordered by rating |
 | GET | `/api/lists/{id}/export.csv` | CSV export |
 | GET | `/api/audio/{sid}?start=seconds` | proxied Jellyfin audio from an offset |
-| GET | `/api/art/{sid}` | proxied album art |
+| GET | `/api/art/{sid}?w=80` | proxied album art; `w` asks Jellyfin for a thumbnail, no `w` for the original |
 
 Missing ids are 404, a frozen pool or finished list is 409, and an unconnected
 Jellyfin or stats source is 412.
@@ -91,7 +90,9 @@ refused; undo replays all matches from scratch and reopens the list, so it
 stays the way back from a mis-tap.
 
 Pool songs carry Jellyfin's track and disc number, so the untitled tracks of an
-album stay distinguishable. Re-pointing a song at another Jellyfin item keeps
+album stay distinguishable. `/api/lists/{id}/songs` is the only pool read: the
+client sorts and numbers the rows, and shows no rank until the first match is
+recorded. Re-pointing a song at another Jellyfin item keeps
 its rating and matches: that is how a track that only appears in the library
 later, or one that a rescan re-created with a new id, rejoins a ranking that
 already started. Data lives in one SQLite file, dumped daily by the
@@ -122,6 +123,11 @@ reports exactly what the chart's top entries could not match.
 cd web && npm ci && npm run build   # build the embedded UI first
 go test ./...                       # offline suite
 ```
+
+The Svelte client has no test runner. Its one rule worth testing — whether to
+seek to the mid-song cue or trust the server's offset — sits in
+`web/src/playback.js` as a pure function, so a runner can cover it without a
+DOM or a player.
 
 `web/dist` is gitignored, so `go test` and `golangci-lint` need that UI build
 once; CI does it for you. The Dockerfile rebuilds the UI, so the image never
