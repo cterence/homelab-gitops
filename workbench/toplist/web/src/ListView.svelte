@@ -17,8 +17,9 @@
   let msg = ''
   let unmatched = []
   let poolOpen = false
-  // a chart rarely matches end to end: reading past pool_size keeps the pool
-  let fillPool = true
+  // a pull reads exactly pool_size chart entries, so a dirty chart leaves the
+  // pool short: filling is the remedy, offered only when it came up short
+  $: short = list.status === 'pooling' && songs.length > 0 && songs.length < list.pool_size
   // a precondition failure is almost always missing Settings, so link there
   let errHref = ''
 
@@ -90,11 +91,26 @@
     errHref = ''
     busy = true
     try {
-      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST', body: { fill: fillPool } })
+      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
       msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
       await refresh()
       // pool is filled: collapse it so Start ranking is the obvious next step
       poolOpen = false
+    } catch (e) {
+      fail(e)
+    }
+    busy = false
+  }
+
+  // reads past pool_size so a chart full of missing tracks still fills the pool
+  async function fill() {
+    err = msg = ''
+    errHref = ''
+    busy = true
+    try {
+      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST', body: { fill: true } })
+      msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
+      await refresh()
     } catch (e) {
       fail(e)
     }
@@ -186,8 +202,13 @@
         await api(`/api/lists/${list.id}/songs/${t.song.id}`, { method: 'PUT', body: { jf_id: jfID } })
         await refresh()
       } else {
-        await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
-        await dismissUnmatched(t.unmatched)
+        // the chart entry travels with the pick, so the next pull resolves it
+        const u = t.unmatched
+        await api(`/api/lists/${list.id}/songs`, {
+          method: 'POST',
+          body: { jf_id: jfID, title: u.title, artist: u.artist },
+        })
+        await dismissUnmatched(u)
       }
       closeFind()
     } catch (e) {
@@ -507,7 +528,7 @@
       {/if}
 
       {#if list.status === 'pooling'}
-        <div class="row poolbar">
+        <div class="row">
           <button
             class="btn"
             class:danger={armed === 'pull'}
@@ -516,12 +537,16 @@
           >
             {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
           </button>
-
-          <label class="check">
-            <input type="checkbox" bind:checked={fillPool} disabled={busy} />
-            <span>Fill to {list.pool_size} songs</span>
-          </label>
         </div>
+
+        {#if short}
+          <div class="short">
+            <p class="muted">Jellyfin matched {songs.length} of {list.pool_size} chart tracks.</p>
+            <button class="btn" disabled={busy} on:click={fill}>
+              {busy ? 'Filling…' : 'Fill from further down the chart'}
+            </button>
+          </div>
+        {/if}
 
         <div class="addsearch">
           <input placeholder="Add a song from Jellyfin…" bind:value={search} on:input={queueSearch} />
@@ -652,7 +677,9 @@
         <div class="findresults">
           {#each findResults as r (r.jf_id)}
             <button class="result" on:click={() => pickFind(r.jf_id)}>
-              <span>{r.title}</span>
+              <span>
+                {#if trackLabel(r)}<span class="trk">{trackLabel(r)}</span>{/if}{r.title}
+              </span>
               <span class="muted">{r.artist} · {r.album}</span>
             </button>
           {:else}
@@ -707,22 +734,12 @@
     justify-content: space-between;
     flex-wrap: wrap;
   }
-  .poolbar {
-    flex-wrap: wrap;
-  }
-  .check {
+  .short {
     display: flex;
-    gap: 10px;
     align-items: center;
-    min-height: 44px;
-    font-size: 14px;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .check input {
-    width: 18px;
-    height: 18px;
-    accent-color: var(--accent);
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 14px;
   }
   h2,
   p {

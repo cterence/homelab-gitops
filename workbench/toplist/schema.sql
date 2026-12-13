@@ -48,3 +48,13 @@ CREATE TABLE IF NOT EXISTS unmatched (
   title   TEXT NOT NULL,
   artist  TEXT NOT NULL
 );
+
+-- A chart entry the user matched by hand, so the next pull resolves it the
+-- same way instead of asking again. Keyed on the chart text, not a list.
+CREATE TABLE IF NOT EXISTS mappings (
+  title     TEXT NOT NULL,
+  artist    TEXT NOT NULL,
+  jf_id     TEXT NOT NULL,
+  saved_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (title, artist)
+);

@@ -149,6 +149,17 @@ func (s *Store) DismissUnmatched(ctx context.Context, listID, id int64) error {
 	return nil
 }
 
+// migrations change objects schema.sql already created, one version at a time.
+// SQLite's user_version records how far a database got, so every statement here
+// runs exactly once, in process, with no external migration job or tool.
+var migrations = [][]string{
+	{
+		`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE songs ADD COLUMN track_number INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE songs ADD COLUMN disc_number INTEGER NOT NULL DEFAULT 0`,
+	},
+}
+
 func openStore(path string) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 
@@ -157,27 +168,55 @@ func openStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
 
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(context.Background(), db); err != nil {
 		_ = db.Close()
 
 		return nil, fmt.Errorf("migrating %s: %w", path, err)
 	}
 
-	// older databases predate these columns; any other failure must surface
-	for _, migration := range []string{
-		`ALTER TABLE songs ADD COLUMN jf_album_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE songs ADD COLUMN track_number INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE songs ADD COLUMN disc_number INTEGER NOT NULL DEFAULT 0`,
-	} {
-		if _, err := db.Exec(migration); err != nil &&
-			!strings.Contains(err.Error(), "duplicate column name") {
-			_ = db.Close()
+	return &Store{db: db}, nil
+}
 
-			return nil, fmt.Errorf("migrating %s: %w", path, err)
+func migrate(ctx context.Context, db *sql.DB) error {
+	// schema.sql only names the current shape, so replaying it is free and a
+	// fresh database needs no version bookkeeping to start
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return err
+	}
+
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+
+	for i := version; i < len(migrations); i++ {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+
+		for _, stmt := range migrations[i] {
+			// a database older than user_version tracking already has these
+			if _, err := tx.ExecContext(ctx, stmt); err != nil &&
+				!strings.Contains(err.Error(), "duplicate column name") {
+				_ = tx.Rollback()
+
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			_ = tx.Rollback()
+
+			return err
+		}
+
+		if err := tx.Commit(); err != nil {
+			return err
 		}
 	}
 
-	return &Store{db: db}, nil
+	return nil
 }
 
 func (s *Store) Setting(ctx context.Context, key string) (string, error) {
@@ -759,4 +798,45 @@ func (s *Store) UndoLast(ctx context.Context, listID int64) (Song, Song, error) 
 
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// Mapping returns the Jellyfin item the user pinned to a chart entry.
+func (s *Store) Mapping(ctx context.Context, title, artist string) (string, error) {
+	var jfID string
+
+	err := s.db.QueryRowContext(ctx,
+		`SELECT jf_id FROM mappings WHERE title = ? AND artist = ?`, title, artist).Scan(&jfID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+
+	return jfID, err
+}
+
+// SetMapping records a hand match so the next pull replays it. A later match
+// for the same chart entry overwrites the earlier one.
+func (s *Store) SetMapping(ctx context.Context, title, artist, jfID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO mappings (title, artist, jf_id) VALUES (?, ?, ?)
+		 ON CONFLICT (title, artist) DO UPDATE SET jf_id = excluded.jf_id,
+			saved_at = datetime('now')`,
+		title, artist, jfID)
+
+	return err
+}
+
+// DeleteMapping drops a pin whose Jellyfin item no longer resolves.
+func (s *Store) DeleteMapping(ctx context.Context, title, artist string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM mappings WHERE title = ? AND artist = ?`, title, artist)
+
+	return err
+}
+
+func (s *Store) Mappings(ctx context.Context) (int, error) {
+	var n int
+
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM mappings`).Scan(&n)
+
+	return n, err
 }

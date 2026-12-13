@@ -241,6 +241,10 @@ func (j *jfClient) get(ctx context.Context, path string, q url.Values, out any) 
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrNotFound
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("jellyfin %s: %s", path, resp.Status)
 	}

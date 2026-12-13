@@ -486,9 +486,12 @@ func (s *server) handleJellyfinSearch(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(items))
 	for _, i := range items {
 		g := songFromItem(&i)
+		// untitled tracks of one album are only told apart by their position,
+		// so a picker needs the track and disc number
 		out = append(out, map[string]any{
 			"jf_id": g.JfID, "title": g.Title, "artist": g.Artist,
 			"album": g.Album, "year": g.Year, "duration_ms": g.DurationMS,
+			"track": g.TrackNumber, "disc": g.DiscNumber,
 		})
 	}
 
@@ -621,6 +624,10 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		JfID string `json:"jf_id"`
+		// a hand match names the chart entry it resolves, so the next pull
+		// replays it instead of asking again
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
 	}
 	if err := readJSON(r, &body); err != nil || body.JfID == "" {
 		writeError(w, http.StatusBadRequest, "bad request")
@@ -661,6 +668,14 @@ func (s *server) handleAddSong(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "adding song")
 
 		return
+	}
+
+	if body.Title != "" {
+		if err := s.store.SetMapping(r.Context(), body.Title, body.Artist, body.JfID); err != nil {
+			writeError(w, http.StatusInternalServerError, "saving the match")
+
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{"id": songID})
@@ -865,9 +880,16 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 	for i, t := range tracks {
 		grp.Go(func() error {
-			item, err := matchTrack(gctx, jf, t)
+			item, err := s.pinnedItem(gctx, jf, t)
 			if err != nil {
-				return fmt.Errorf("searching jellyfin: %w", err)
+				return fmt.Errorf("resolving pinned match: %w", err)
+			}
+
+			if item == nil {
+				item, err = matchTrack(gctx, jf, t)
+				if err != nil {
+					return fmt.Errorf("searching jellyfin: %w", err)
+				}
 			}
 
 			if item == nil {
@@ -939,6 +961,31 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"added": len(songs), "skipped": skipped,
 	})
+}
+
+// pinnedItem returns the Jellyfin item the user matched by hand for this chart
+// entry, or nil when there is no pin or the item is gone.
+func (s *server) pinnedItem(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) {
+	jfID, err := s.store.Mapping(ctx, t.Title, t.Artist)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	item, err := jf.item(ctx, jfID)
+	if errors.Is(err, ErrNotFound) {
+		// the user replaced or removed the item: the pin would keep missing
+		if err := s.store.DeleteMapping(ctx, t.Title, t.Artist); err != nil {
+			return nil, err
+		}
+
+		return nil, nil
+	}
+
+	return item, err
 }
 
 func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {

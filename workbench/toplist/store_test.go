@@ -256,3 +256,78 @@ func TestRecordMatchRefusesForeignWinner(t *testing.T) {
 		t.Fatalf("winner outside the pair: got %v, want ErrInvalidWinner", err)
 	}
 }
+
+func TestStoreMigratesOnceAndKeepsData(t *testing.T) {
+	path := t.TempDir() + "/m.db"
+	ctx := context.Background()
+
+	first, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := first.SetSetting(ctx, "koito_url", "https://koito.example"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// reopening replays schema.sql and skips the versions already applied
+	second, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = second.Close() })
+
+	if got, err := second.Setting(ctx, "koito_url"); err != nil || got != "https://koito.example" {
+		t.Fatalf("data should survive a reopen: %q %v", got, err)
+	}
+
+	var version int
+	if err := second.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+
+	if version != len(migrations) {
+		t.Fatalf("user_version = %d, want %d", version, len(migrations))
+	}
+}
+
+func TestMappingRoundTrip(t *testing.T) {
+	s, err := openStore(t.TempDir() + "/map.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	ctx := context.Background()
+
+	if _, err := s.Mapping(ctx, "Ghost", "Nobody"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing pin: got %v, want ErrNotFound", err)
+	}
+
+	if err := s.SetMapping(ctx, "Ghost", "Nobody", "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	// a second hand match for the same chart entry replaces the first
+	if err := s.SetMapping(ctx, "Ghost", "Nobody", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := s.Mapping(ctx, "Ghost", "Nobody"); err != nil || got != "b" {
+		t.Fatalf("pin should hold the latest pick: %q %v", got, err)
+	}
+
+	if err := s.DeleteMapping(ctx, "Ghost", "Nobody"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Mapping(ctx, "Ghost", "Nobody"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted pin: got %v, want ErrNotFound", err)
+	}
+}
