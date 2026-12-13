@@ -116,11 +116,11 @@
           <div class="field">
             <label for="pool">Candidate pool</label>
             <select id="pool" bind:value={poolSel}>
-              <option value="32">32 songs</option>
-              <option value="64">64 songs</option>
+              <option value="25">25 songs</option>
+              <option value="50">50 songs</option>
               <option value="100">100 songs</option>
-              <option value="128">128 songs</option>
-              <option value="256">256 songs</option>
+              <option value="150">150 songs</option>
+              <option value="200">200 songs</option>
               <option value="custom">Custom…</option>
             </select>
             {#if poolSel === 'custom'}

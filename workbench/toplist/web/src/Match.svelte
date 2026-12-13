@@ -55,12 +55,13 @@
   // download while the current match plays so the advance is instant
   let peek = null
 
-  // the browser caches art responses (immutable, 24h); pulling the image
-  // ahead of the swap keeps the handoff free of blank covers
+  // the browser caches art responses (immutable, 24h); decoding ahead of the
+  // swap paints the next cover from the decoded bitmap, not over old pixels
   function warmArt(song) {
     if (song?.art) {
       const img = new Image()
       img.src = song.art
+      img.decode().catch(() => {}) // decode errors surface on the real img
     }
   }
 
@@ -387,9 +388,10 @@
         activeDeck = next
         left = decks[next].left
         right = decks[next].right
-        playing = null
-        pausedNow = true
         swapping = false
+        // the restored match plays a random side, like any other handoff
+        pausedNow = false
+        playSide(Math.random() < 0.5 ? 'left' : 'right')
         prefetch(left)
         prefetch(right)
       } else {
@@ -498,7 +500,11 @@
         aria-label={left ? `Play ${left.title}` : 'Play left song'}
       >
         {#if left}
-          <img src={left.art} alt={left.album} />
+          <!-- keyed: a reused img keeps painting the previous cover until the
+               new src decodes, ghosting the old pair under the new one -->
+          {#key left.id}
+            <img src={left.art} alt={left.album} />
+          {/key}
           <div class="meta">
             <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
           </div>
@@ -516,7 +522,9 @@
         aria-label={right ? `Play ${right.title}` : 'Play right song'}
       >
         {#if right}
-          <img src={right.art} alt={right.album} />
+          {#key right.id}
+            <img src={right.art} alt={right.album} />
+          {/key}
           <div class="meta">
             <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
           </div>
