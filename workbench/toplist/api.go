@@ -880,6 +880,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	type matched struct {
 		song *Song
 		miss *TopTrack
+		from *TopTrack
 	}
 
 	found := make([]matched, len(tracks))
@@ -913,6 +914,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 			}
 
 			found[i].song = &s
+			found[i].from = &t
 
 			return nil
 		})
@@ -954,6 +956,14 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 		if seen[m.song.JfID] {
 			duplicate++
+
+			// report it anyway: the pool is one short, and a hand match is the
+			// only way to say which item that entry actually means
+			if m.from != nil {
+				dup := *m.from
+				dup.Reason = "duplicate"
+				missed = append(missed, dup)
+			}
 
 			continue
 		}
@@ -1075,6 +1085,7 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 	for i, u := range rows {
 		out[i] = map[string]any{
 			"id": u.ID, "title": u.Title, "artist": u.Artist, "album": u.Album,
+			"reason": u.Reason,
 		}
 	}
 

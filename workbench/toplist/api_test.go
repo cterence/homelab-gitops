@@ -1261,3 +1261,77 @@ func TestAPIPoolDropsDuplicateItems(t *testing.T) {
 		t.Fatalf("a pool must hold one row per jellyfin item: %+v", seen)
 	}
 }
+
+func TestAPIDuplicateEntryStaysResolvable(t *testing.T) {
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/apis/web/v1/album/13" {
+			_, _ = io.WriteString(w, `{"id":13,"title":"Six Pianos"}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":11,"listen_count":9}},
+			{"item":{"title":"Other Song","artists":[{"name":"Someone"}],"album_id":12,"listen_count":8}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":13,"listen_count":7}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("SearchTerm") == "Other Song" {
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"other","Name":"Other Song","Artists":["Someone"],"RunTimeTicks":20000000}]}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"Items":[{"Id":"singleton","Name":"Six Pianos","Artists":["Steve Reich"],"RunTimeTicks":20000000}]}`)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Dup","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
+	if code != 200 {
+		t.Fatalf("unmatched: %d %s", code, body)
+	}
+
+	var rows []struct {
+		Title  string `json:"title"`
+		Album  string `json:"album"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	// the dropped entry is still offered, with the album that tells it apart
+	if len(rows) != 1 || rows[0].Reason != "duplicate" || rows[0].Album != "Six Pianos" {
+		t.Fatalf("a deduped entry should stay resolvable by hand: %s", body)
+	}
+}

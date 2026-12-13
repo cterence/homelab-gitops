@@ -528,19 +528,26 @@
         {meta(
           'Candidate pool',
           `${songs.length} songs`,
-          unmatched.length ? `${unmatched.length} unmatched` : '',
+          unmatched.length ? `${unmatched.length} to resolve` : '',
           list.status === 'active' ? 'frozen' : '',
         )}
       </summary>
 
       {#if list.status === 'pooling' && unmatched.length}
         <details class="umblock">
-          <summary>{unmatched.length} unmatched from the last pull</summary>
+          <summary>
+            {meta(
+              unmatched.length === 1 ? '1 chart entry' : `${unmatched.length} chart entries`,
+              'from the last pull to resolve',
+            )}
+          </summary>
           {#each unmatched as u (u.id)}
             <div class="umrow">
               <span class="titles">
                 <span>{u.title || 'Untitled'}</span>
-                <span class="muted">{meta(u.artist, u.album)}</span>
+                <span class="muted">
+                  {meta(u.artist, u.album, u.reason === 'duplicate' ? 'already pooled' : '')}
+                </span>
               </span>
               <span class="row">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>

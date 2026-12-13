@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS unmatched (
   list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
   title   TEXT NOT NULL,
   artist  TEXT NOT NULL,
-  album   TEXT NOT NULL DEFAULT ''       -- only when the chart source knows it
+  album   TEXT NOT NULL DEFAULT '',      -- only when the chart source knows it
+  reason  TEXT NOT NULL DEFAULT ''       -- "duplicate" when the item is already pooled
 );
 
 -- A chart entry the user matched by hand, so the next pull resolves it the

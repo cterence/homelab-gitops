@@ -22,6 +22,9 @@ type TopTrack struct {
 	Album   string
 	AlbumID int
 	Plays   int
+	// Reason is set on a report row only: "duplicate" means the entry resolved
+	// to an item the pool already holds.
+	Reason string
 }
 
 func httpGet(ctx context.Context, hc *http.Client, u string, header map[string]string) ([]byte, int, error) {
