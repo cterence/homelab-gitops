@@ -137,6 +137,10 @@ serves a stale one. The Go binary embeds `web/dist` at build time, so rebuild
 the binary after the UI build: a running dev server keeps serving whatever it
 embedded when it started.
 
+`make dev` runs the whole app locally: the Go server on :8080 with
+`--token dev` and a database in the gitignored `.dev/`, plus vite on :5173
+proxying `/api` to it.
+
 ## Schema
 
 `schema.sql` is embedded and replayed at every start. It only holds
