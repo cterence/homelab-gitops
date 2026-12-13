@@ -71,7 +71,6 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("POST /lists/{id}/undo", s.handleUndo)
 	api.HandleFunc("POST /lists/{id}/reset", s.handleReset)
 	api.HandleFunc("POST /lists/{id}/finish", s.handleFinish)
-	api.HandleFunc("GET /lists/{id}/ranking", s.handleRanking)
 	api.HandleFunc("GET /lists/{id}/export.csv", s.handleExport)
 	api.HandleFunc("GET /audio/{sid}", s.handleAudio)
 	api.HandleFunc("GET /art/{sid}", s.handleArt)
@@ -128,7 +127,7 @@ func (l *loginLimiter) rotate() {
 func (s *server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie("toplist_token")
-		if err != nil || c.Value != s.token {
+		if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) != 1 {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 
 			return
@@ -564,6 +563,12 @@ func (s *server) handleCreateList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// the top N has to stay inside the pool: past it, "top N stopped changing"
+	// covers every song and the list can only settle on the match cap
+	if body.TopN > body.PoolSize {
+		body.TopN = body.PoolSize
+	}
+
 	id, err := s.store.CreateList(r.Context(), &List{
 		Name: body.Name, Source: body.Source, TopN: body.TopN, PoolSize: body.PoolSize,
 	})
@@ -604,6 +609,10 @@ func (s *server) handleGetSongs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad list id")
 
+		return
+	}
+
+	if _, ok := s.listOrFail(w, r, id); !ok {
 		return
 	}
 
@@ -1074,6 +1083,10 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, ok := s.listOrFail(w, r, id); !ok {
+		return
+	}
+
 	rows, err := s.store.UnmatchedFor(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "reading unmatched")
@@ -1253,6 +1266,10 @@ func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, ok := s.listOrFail(w, r, id); !ok {
+		return
+	}
+
 	if err := s.store.ResetRanking(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "resetting list")
 
@@ -1270,6 +1287,10 @@ func (s *server) handleFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, ok := s.listOrFail(w, r, id); !ok {
+		return
+	}
+
 	if err := s.store.FinishList(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, "finishing list")
 
@@ -1277,31 +1298,6 @@ func (s *server) handleFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *server) handleRanking(w http.ResponseWriter, r *http.Request) {
-	id, err := pathID(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad list id")
-
-		return
-	}
-
-	songs, err := s.store.Ranking(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "reading ranking")
-
-		return
-	}
-
-	out := make([]map[string]any, len(songs))
-	for i, g := range songs {
-		row := songOut(g)
-		row["rank"] = i + 1
-		out[i] = row
-	}
-
-	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleExport(w http.ResponseWriter, r *http.Request) {
@@ -1312,10 +1308,8 @@ func (s *server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	l, err := s.store.List(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "reading list")
-
+	l, ok := s.listOrFail(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -1386,13 +1380,28 @@ func (s *server) handleArt(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
-	passthrough(w, r, jf.imageURL(imageID, tag), jf.token)
+	passthrough(w, r, jf.imageURL(imageID, tag, imageWidth(r)), jf.token)
 }
+
+// imageWidth reads the cover width a caller asks for. Zero means the original
+// artwork, which is what the full-screen preview wants.
+func imageWidth(r *http.Request) int {
+	width, err := strconv.Atoi(r.URL.Query().Get("w"))
+	if err != nil || width < 16 || width > 1000 {
+		return 0
+	}
+
+	return width
+}
+
+// errBadID is a song id that cannot name a row. It is the caller's mistake,
+// so it must not come back as a proxy failure.
+var errBadID = errors.New("bad song id")
 
 func (s *server) songAndJf(r *http.Request) (*Song, *jfClient, error) {
 	sid, err := pathID(r, "sid")
 	if err != nil {
-		return nil, nil, errors.New("bad song id")
+		return nil, nil, errBadID
 	}
 
 	g, err := s.store.Song(r.Context(), sid)
@@ -1412,8 +1421,10 @@ func writeStatusError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
-	case strings.Contains(err.Error(), "jellyfin"):
+	case errors.Is(err, ErrNotConnected):
 		writeError(w, http.StatusPreconditionFailed, err.Error())
+	case errors.Is(err, errBadID):
+		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "proxying media")
 	}

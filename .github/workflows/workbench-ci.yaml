@@ -69,7 +69,7 @@ jobs:
             echo "no web assets, skipping"
             exit 0
           fi
-          npm ci && npm run build
+          cd web && npm ci && npm run build
         working-directory: workbench/${{ matrix.app }}
       - name: Vet
         run: go vet ./...

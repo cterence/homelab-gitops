@@ -10,6 +10,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -187,17 +188,18 @@ func TestAPIRankingFlow(t *testing.T) {
 		}
 	}
 
-	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/ranking", "")
+	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/songs", "")
 	if code != 200 {
-		t.Fatal("ranking")
-	}
-
-	if !strings.Contains(body, `"rank":1`) {
-		t.Fatalf("ranking should be numbered: %s", body)
+		t.Fatal("songs")
 	}
 
 	if !strings.Contains(body, `"wins":1`) || !strings.Contains(body, `"losses":0`) {
-		t.Fatalf("ranking should carry win/loss counts: %s", body)
+		t.Fatalf("pool rows should carry win/loss counts: %s", body)
+	}
+
+	// the client orders rows and numbers them; the payload carries no rank
+	if strings.Contains(body, `"rank":`) {
+		t.Fatalf("pool rows should not be numbered server side: %s", body)
 	}
 
 	code, body = do(t, c, "POST", ts.URL+"/api/lists/1/undo", "")
@@ -1333,5 +1335,192 @@ func TestAPIDuplicateEntryStaysResolvable(t *testing.T) {
 	// the dropped entry is still offered, with the album that tells it apart
 	if len(rows) != 1 || rows[0].Reason != "duplicate" || rows[0].Album != "Six Pianos" {
 		t.Fatalf("a deduped entry should stay resolvable by hand: %s", body)
+	}
+}
+
+func TestAPIMissingListIs404(t *testing.T) {
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	for _, tt := range []struct{ name, method, path string }{
+		{"songs", "GET", "/api/lists/9999/songs"},
+		{"unmatched", "GET", "/api/lists/9999/unmatched"},
+		{"export", "GET", "/api/lists/9999/export.csv"},
+		{"reset", "POST", "/api/lists/9999/reset"},
+		{"finish", "POST", "/api/lists/9999/finish"},
+		{"delete", "DELETE", "/api/lists/9999"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, body := do(t, c, tt.method, ts.URL+tt.path, "")
+			if code != http.StatusNotFound {
+				t.Fatalf("%s %s: got %d, want 404: %s", tt.method, tt.path, code, body)
+			}
+		})
+	}
+}
+
+func TestAPICreateListClampsTopN(t *testing.T) {
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"bad","source":"jellyfin","top_n":999,"pool_size":10}`); code != 201 {
+		t.Fatalf("create: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/lists", "")
+	if code != 200 {
+		t.Fatalf("lists: %d %s", code, body)
+	}
+
+	var lists []struct {
+		TopN int `json:"top_n"`
+	}
+	if err := json.Unmarshal([]byte(body), &lists); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(lists) != 1 || lists[0].TopN != 10 {
+		t.Fatalf("top_n should clamp to the pool size: %s", body)
+	}
+}
+
+func TestAddSongIsAtomic(t *testing.T) {
+	store, err := openStore(t.TempDir() + "/dup.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+
+	listID, err := store.CreateList(ctx, &List{Name: "L", Source: "jellyfin", TopN: 2, PoolSize: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const taps = 8
+
+	var wg sync.WaitGroup
+
+	ids := make([]int64, taps)
+	start := make(chan struct{})
+
+	for i := range taps {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			<-start
+
+			id, err := store.AddSong(ctx, &Song{ListID: listID, JfID: "same", Title: "T"})
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			ids[i] = id
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	songs, err := store.Songs(ctx, listID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(songs) != 1 {
+		t.Fatalf("one Jellyfin item should pool once, got %d rows", len(songs))
+	}
+
+	for i, id := range ids {
+		if id != songs[0].ID {
+			t.Fatalf("tap %d got id %d, want the pooled id %d", i, id, songs[0].ID)
+		}
+	}
+}
+
+func TestAPIArtAsksForTheRequestedWidth(t *testing.T) {
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	var query string
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte("cover"))
+	}))
+	defer jf.Close()
+
+	ctx := context.Background()
+	for k, v := range map[string]string{"jellyfin_url": jf.URL, "jellyfin_token": "tok"} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listID, err := s.store.CreateList(ctx, &List{Name: "L", Source: "jellyfin", TopN: 2, PoolSize: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	songID, err := s.store.AddSong(ctx, &Song{ListID: listID, JfID: "song", JfAlbumID: "album"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if code, body := do(t, c, "GET", ts.URL+"/api/art/"+jsonInt(songID)+"?w=80", ""); code != 200 {
+		t.Fatalf("art: %d %s", code, body)
+	}
+
+	if !strings.Contains(query, "fillWidth=80") {
+		t.Fatalf("a row width should reach Jellyfin, upstream asked %q", query)
+	}
+
+	if code, _ := do(t, c, "GET", ts.URL+"/api/art/"+jsonInt(songID), ""); code != 200 {
+		t.Fatal("art without a width")
+	}
+
+	if strings.Contains(query, "fillWidth") {
+		t.Fatalf("the preview wants the original, upstream asked %q", query)
+	}
+}
+
+func TestImageWidth(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		url  string
+		want int
+	}{
+		{"none", "/api/art/1", 0},
+		{"row", "/api/art/1?w=80", 80},
+		{"too small", "/api/art/1?w=4", 0},
+		{"too big", "/api/art/1?w=4000", 0},
+		{"not a number", "/api/art/1?w=wide", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := imageWidth(httptest.NewRequest(http.MethodGet, tt.url, nil)); got != tt.want {
+				t.Fatalf("imageWidth(%s) = %d, want %d", tt.url, got, tt.want)
+			}
+		})
 	}
 }

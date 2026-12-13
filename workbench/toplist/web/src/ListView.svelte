@@ -3,16 +3,17 @@
   import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-svelte'
   import { api } from './api.js'
   import { meta, statusLabel, trackLabel } from './labels.js'
+  import { needsSeek } from './playback.js'
 
   const dispatch = createEventDispatcher()
 
   export let list
 
   let songs = []
-  let ranking = []
   let search = ''
   let results = []
   let busy = false
+  let adding = false
   let err = ''
   let msg = ''
   let unmatched = []
@@ -26,6 +27,27 @@
   function fail(e) {
     err = e.message
     errHref = e.status === 412 ? '#/settings' : ''
+  }
+
+  // dialogs claim to be modal, so Tab stays inside them and focus returns to
+  // whatever opened them
+  let lastFocus = null
+
+  function trapTab(e, root) {
+    if (e.key !== 'Tab' || !root) return
+    const items = root.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]',
+    )
+    if (!items.length) return
+    const first = items[0]
+    const last = items[items.length - 1]
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault()
+      last.focus()
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault()
+      first.focus()
+    }
   }
 
   // two-step inline confirmations instead of native dialogs
@@ -66,18 +88,26 @@
     audioCtx?.close().catch(() => {})
   })
 
+  // the server sends one row per song; order and numbering are the client's
+  // job, so the screen costs one pool read instead of two
+  $: ranked = [...songs].sort(
+    (a, b) => b.rating - a.rating || b.matches - a.matches || a.id - b.id,
+  )
+  // a ranking only exists once matches have been played: before that the rows
+  // are the pool in pull order, and numbering them would claim an order the
+  // app never computed
+  $: rankedYet = list.matches > 0
+
   async function refresh() {
     try {
-      const [lists, s, r, u] = await Promise.all([
+      const [lists, s, u] = await Promise.all([
         api('/api/lists'),
         api(`/api/lists/${list.id}/songs`),
-        api(`/api/lists/${list.id}/ranking`),
         api(`/api/lists/${list.id}/unmatched`),
       ])
       const mine = lists.find((l) => l.id === list.id)
       if (mine) list = mine
       songs = s
-      ranking = r
       unmatched = u
       // an empty pool is the first thing to fill: open its section for it
       if (songs.length === 0 && list.status === 'pooling') poolOpen = true
@@ -118,7 +148,6 @@
   }
 
   // a pull that matched everything has nothing to report about misses
-  // a pull that matched everything has nothing to report about misses
   function pooled(res) {
     const notes = []
     if (res.skipped) notes.push(`${res.skipped} unmatched in Jellyfin`)
@@ -149,8 +178,10 @@
   let findSeq = 0
   let findTimer = null
   let findInput = null
+  let findBox = null
 
   async function openFind(target) {
+    lastFocus = document.activeElement
     findTarget = target
     findQuery = [target.title, target.artist].filter(Boolean).join(' ')
     findResults = []
@@ -177,6 +208,8 @@
     findResults = []
     findErr = ''
     findBusy = false
+    lastFocus?.focus()
+    lastFocus = null
   }
 
   function queueFind() {
@@ -271,13 +304,14 @@
   }
 
   function openPreview(i) {
+    lastFocus = document.activeElement
     playIdx(i)
     // a scrolling waveform is motion; reduced-motion keeps the flat line
     if (!reducedMotion) waveRaf = requestAnimationFrame(drawWave)
   }
 
   async function playIdx(i) {
-    const s = ranking[i]
+    const s = ranked[i]
     previewIdx = i
     const dur = s.duration_ms / 1000
     s.cue = dur > 30 ? dur * (0.25 + Math.random() * 0.5) : 0
@@ -292,8 +326,8 @@
   }
 
   function step(delta) {
-    if (!ranking.length) return
-    const i = previewIdx === null ? 0 : Math.max(0, Math.min(previewIdx + delta, ranking.length - 1))
+    if (!ranked.length) return
+    const i = previewIdx === null ? 0 : Math.max(0, Math.min(previewIdx + delta, ranked.length - 1))
     playIdx(i)
   }
 
@@ -313,6 +347,8 @@
   async function closePreview() {
     cancelAnimationFrame(waveRaf)
     cancelAnimationFrame(fadeRaf)
+    lastFocus?.focus()
+    lastFocus = null
     const el = playerEl
     previewIdx = null
     if (el && !el.paused) {
@@ -339,11 +375,9 @@
   function seekPlayer(e) {
     const el = e.target
     const s = previewSong
-    if (!s || s.didSeek || !s.cue || el.duration === 0) return
-    // an unknown duration means a live transcode the server already offset
-    if (!Number.isFinite(el.duration)) return
-    const full = s.duration_ms / 1000
-    if (el.duration < full - 5) return
+    if (!s) return
+    if (!needsSeek({ duration: el.duration, fullSeconds: s.duration_ms / 1000, startSec: s.cue, didSeek: s.didSeek }))
+      return
     el.currentTime = s.cue
     s.didSeek = true
   }
@@ -412,6 +446,9 @@
   }
 
   async function add(jfID) {
+    // a second tap while the first is in flight would pool the same item twice
+    if (adding) return
+    adding = true
     err = ''
     errHref = ''
     try {
@@ -419,6 +456,8 @@
       await refresh()
     } catch (e) {
       fail(e)
+    } finally {
+      adding = false
     }
   }
 
@@ -482,30 +521,42 @@
       </div>
     </div>
 
-    {#if ranking.length}
+    {#if !rankedYet && ranked.length}
+      <p class="muted">Play some matches to build a ranking. The pool is listed as pulled.</p>
+    {/if}
+
+    {#if ranked.length}
       <ol class="ranklist">
-        {#each ranking as s, i (s.id)}
+        {#each ranked as s, i (s.id)}
           <li class:playing={previewIdx === i}>
             <button class="rowbtn" on:click={() => openPreview(i)} aria-label={`Preview ${s.title}`}>
               {#if previewIdx === i}
                 <span class="num" aria-hidden="true">▶</span>
-              {:else}
+              {:else if rankedYet}
                 <span class="num">{i + 1}</span>
+              {:else}
+                <span class="num" aria-hidden="true"></span>
               {/if}
-              <img src={s.art} alt="" width="40" height="40" />
+              <img src={`${s.art}?w=80`} alt="" width="40" height="40" loading="lazy" decoding="async" />
               <span class="titles">
                 <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
                 <span class="muted">{s.artist}</span>
               </span>
-              <span class="muted stats">{s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L</span>
+              <span class="muted stats">
+                {#if rankedYet}
+                  {s.play_count} plays · {Math.round(s.rating)} elo · {s.wins}W-{s.losses}L
+                {:else}
+                  {s.play_count} plays
+                {/if}
+              </span>
             </button>
           </li>
         {/each}
       </ol>
-    {:else if songs.length === 0 && list.status === 'pooling'}
+    {:else if list.status === 'pooling'}
       <p class="muted">Fill the candidate pool below first, then play matches to build a ranking.</p>
     {:else}
-      <p class="muted">Play some matches to build a ranking.</p>
+      <p class="muted">The pool is empty.</p>
     {/if}
 
     {#if list.matches > 0}
@@ -551,7 +602,7 @@
               </span>
               <span class="row">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
-                <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}>✕</button>
+                <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
               </span>
             </div>
           {/each}
@@ -584,7 +635,7 @@
           {#if results.length}
             <div class="results card">
               {#each results as r (r.jf_id)}
-                <button class="result" on:click={() => add(r.jf_id)}>
+                <button class="result" disabled={adding} on:click={() => add(r.jf_id)}>
                   <span>{r.title}</span>
                   <span class="muted">{meta(r.artist, r.album)}</span>
                 </button>
@@ -600,7 +651,7 @@
         <ul class="pool">
           {#each songs as s (s.id)}
             <li>
-              <img src={s.art} alt="" width="40" height="40" />
+              <img src={`${s.art}?w=80`} alt="" width="40" height="40" loading="lazy" decoding="async" />
               <span class="titles">
                 <span>{#if trackLabel(s)}<span class="trk">{trackLabel(s)}</span>{/if}{s.title}</span>
                 <span class="muted">{s.artist}</span>
@@ -637,7 +688,10 @@
       tabindex="-1"
       bind:this={previewBox}
       on:click|self={closePreview}
-      on:keydown={(e) => e.key === 'Escape' && closePreview()}
+      on:keydown={(e) => {
+        trapTab(e, previewBox)
+        if (e.key === 'Escape') closePreview()
+      }}
     >
       <div class="side">
         <img src={previewSong.art} alt={previewSong.album} />
@@ -680,8 +734,12 @@
       aria-modal="true"
       aria-label="Find the Jellyfin match"
       tabindex="-1"
+      bind:this={findBox}
       on:click|self={closeFind}
-      on:keydown={(e) => e.key === 'Escape' && closeFind()}
+      on:keydown={(e) => {
+        trapTab(e, findBox)
+        if (e.key === 'Escape') closeFind()
+      }}
     >
       <div class="card findcard">
         <div>
@@ -890,9 +948,6 @@
     padding: 6px 12px;
     opacity: 0.75;
   }
-  .unmatched {
-    margin-top: -8px;
-  }
   .ranklist li.playing .titles span:first-child {
     color: var(--accent);
   }
@@ -1038,9 +1093,6 @@
   }
   audio {
     display: none;
-  }
-  .ok {
-    color: #8fce74;
   }
   a.btn {
     text-decoration: none;

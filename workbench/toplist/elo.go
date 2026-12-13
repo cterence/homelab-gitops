@@ -21,9 +21,12 @@ const (
 	prevArtistP = 0.10 // artist from the previous match: very unlikely
 
 	// pairing weights, also preferences: every extra match halves a song's
-	// chance, every 100 rating points away halves the opponent's
+	// chance, every 20 rating points away halves the opponent's
 	leastPlayedWeight = 0.5
 	ratingHalfLife    = 20.0
+
+	// pairDraws bounds the redraws spent dodging the repeat penalties
+	pairDraws = 20
 )
 
 // applyElo mutates left/right for one match. winner is a song id, 0 means tie.
@@ -118,8 +121,12 @@ func pickPair(songs []Song, justPlayed [2]int64) (Song, Song, bool) {
 	}
 
 	// redraw until a pair passes the penalties; the cap keeps them
-	// preferences, not rules
-	for attempt := 0; attempt <= 20; attempt++ {
+	// preferences, not rules, so a run that never passes still returns a pair
+	var fallback [2]Song
+
+	spare := false
+
+	for range pairDraws {
 		a, b := draw(songs)
 		// two rows can still share one Jellyfin item in a pool pulled before
 		// duplicates were dropped, and a song cannot play against itself
@@ -127,9 +134,17 @@ func pickPair(songs []Song, justPlayed [2]int64) (Song, Song, bool) {
 			continue
 		}
 
-		if attempt == 20 || pairAcceptable(a, b, prev) {
+		if !spare {
+			fallback, spare = [2]Song{a, b}, true
+		}
+
+		if pairAcceptable(a, b, prev) {
 			return a, b, true
 		}
+	}
+
+	if spare {
+		return fallback[0], fallback[1], true
 	}
 
 	// every row is the same item: there is no pair to draw

@@ -141,7 +141,15 @@
     {/if}
     <div class="field">
       <label for="jfurl">Server URL</label>
-      <input id="jfurl" bind:value={jfURL} placeholder="https://jellyfin.example.com" />
+      <input
+        id="jfurl"
+        bind:value={jfURL}
+        placeholder="https://jellyfin.example.com"
+        disabled={settings?.jellyfin?.locked}
+      />
+      {#if settings?.jellyfin?.locked}
+        <p class="muted">Set by the deployment; the browser cannot change it.</p>
+      {/if}
     </div>
 
     {#if qc}
@@ -200,7 +208,15 @@
       <div class="grid">
         <div class="field">
           <label for="kurl">Koito URL</label>
-          <input id="kurl" bind:value={koitoURL} placeholder="https://koito.example.com" />
+          <input
+            id="kurl"
+            bind:value={koitoURL}
+            placeholder="https://koito.example.com"
+            disabled={settings?.koito?.locked}
+          />
+          {#if settings?.koito?.locked}
+            <p class="muted">Set by the deployment; the browser cannot change it.</p>
+          {/if}
         </div>
         <div class="field">
           <label for="kkey">Koito API key</label>
@@ -273,9 +289,6 @@
   }
   .row .btn {
     min-height: 44px;
-  }
-  .ok {
-    color: #8fce74;
   }
   .qc {
     display: flex;

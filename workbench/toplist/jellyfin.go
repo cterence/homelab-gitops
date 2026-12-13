@@ -63,7 +63,7 @@ func (s *server) jellyfin(ctx context.Context) (*jfClient, error) {
 
 	base := configureURL(s.jfURL, m["jellyfin_url"])
 	if base == "" || m["jellyfin_token"] == "" {
-		return nil, errors.New("jellyfin is not connected")
+		return nil, ErrNotConnected
 	}
 
 	return &jfClient{
@@ -335,10 +335,16 @@ func (j *jfClient) audioURL(id string, startSecs float64) string {
 	return j.base + "/Audio/" + id + "/universal?" + q.Encode()
 }
 
-func (j *jfClient) imageURL(id, tag string) string {
+func (j *jfClient) imageURL(id, tag string, width int) string {
 	q := url.Values{"quality": {"90"}}
 	if tag != "" {
 		q.Set("tag", tag)
+	}
+
+	// without a width Jellyfin sends the original artwork, which is what a row
+	// drawn 40px wide must not download
+	if width > 0 {
+		q.Set("fillWidth", strconv.Itoa(width))
 	}
 
 	return j.base + "/Items/" + id + "/Images/Primary?" + q.Encode()
