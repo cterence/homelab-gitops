@@ -132,8 +132,7 @@
   }
   .brand {
     font-size: 18px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
+    font-weight: 600;
   }
   .nav-link {
     color: var(--muted);
@@ -145,7 +144,7 @@
     color: var(--ink);
   }
   .nav-link.on {
-    color: var(--accent);
+    color: var(--ink);
   }
   span {
     display: flex;

@@ -476,7 +476,11 @@
     <button class="muted exit" on:click={() => { pauseAll(); dispatch('exit') }} title="Exit (Esc)" aria-label="Exit">
       <X size={24} />
     </button>
-    <span class="muted counter">{list.name} · match {matches + 1}{#if list.status === 'active'}{' '}· stable {streak}/{list.stable_limit}{/if}</span>
+    <span class="muted counter">
+      <strong class="name">{list.name}</strong>
+      <span>match {matches + 1}</span>
+      {#if list.status === 'active'}<span>stable {streak}/{list.stable_limit}</span>{/if}
+    </span>
   </header>
 
   <main class:swapping>
@@ -567,7 +571,14 @@
         <Equal size={24} />
       </button>
     </div>
-    <p class="muted hint">tap a side to play it, tap again to keep it · ←/→ same · space pause · S skip · T tie · U undo</p>
+    <p class="muted hint">Tap a cover to play it, tap again to keep it.</p>
+    <p class="muted keys">
+      <span><kbd>←</kbd><kbd>→</kbd> play</span>
+      <span><kbd>space</kbd> pause</span>
+      <span><kbd>S</kbd> skip</span>
+      <span><kbd>T</kbd> tie</span>
+      <span><kbd>U</kbd> undo</span>
+    </p>
     {#if err}<p class="error" role="alert">{err}</p>{/if}
   </footer>
 </div>
@@ -597,8 +608,22 @@
   .counter {
     flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    overflow: hidden;
+    font-size: 14px;
+  }
+  .counter .name {
+    color: var(--ink);
+    font-family: var(--display);
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .counter > span {
+    flex-shrink: 0;
     white-space: nowrap;
   }
   /* the action bar sits at the bottom, where a thumb reaches it */
@@ -636,7 +661,7 @@
     width: 36px;
     height: 36px;
     border: 3px solid var(--line);
-    border-top-color: var(--accent);
+    border-top-color: var(--muted);
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }
@@ -767,6 +792,23 @@
     margin: 0;
     font-size: 13px;
   }
+  .keys {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 4px 0 0;
+    font-size: 13px;
+  }
+  kbd {
+    font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 2px 5px;
+    margin-right: 3px;
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    background: var(--panel-2);
+  }
   audio {
     display: none;
   }
@@ -780,7 +822,8 @@
   }
   /* the keyboard legend is dead weight on a touch screen */
   @media (hover: none), (pointer: coarse), (max-width: 640px) {
-    .hint {
+    .hint,
+    .keys {
       display: none;
     }
     footer {

@@ -1,12 +1,14 @@
 :root {
-  --bg: #0b0d10;
-  --panel: #14171c;
-  --panel-2: #1c2027;
-  --ink: #e8eaed;
-  --muted: #9aa3ad;
+  --bg: #100f0d;
+  --panel: #171613;
+  --panel-2: #1e1d19;
+  --ink: #edeae2;
+  --muted: #9a948a;
+  /* the accent means exactly one thing: sound is playing */
   --accent: #f2b544;
-  --line: #262b33;
-  --radius: 14px;
+  --line: #29271f;
+  --radius: 12px;
+  --display: 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
   color-scheme: dark;
 }
 
@@ -65,42 +67,33 @@ button svg {
 .btn {
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 9px 16px;
-  transition:
-    transform 0.15s ease,
-    background 0.15s ease;
+  transition: background 0.15s ease;
 }
 
 .btn:hover {
-  background: #232830;
-  transform: translateY(-2px);
-}
-
-.btn:active {
-  transform: translateY(0);
+  background: #26241f;
 }
 
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-  transform: none;
 }
 
 .btn:disabled:hover {
   background: var(--panel-2);
-  transform: none;
 }
 
 .btn.primary {
-  background: var(--accent);
-  color: #1a1407;
+  background: var(--ink);
+  color: #171410;
   border-color: transparent;
   font-weight: 600;
 }
 
 .btn.primary:hover {
-  background: #ffc95e;
+  background: #fbf8f1;
 }
 
 .btn.danger {
@@ -122,7 +115,7 @@ input,
 select {
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--ink);
   font: inherit;
   padding: 9px 12px;
@@ -132,7 +125,7 @@ input:focus-visible,
 select:focus-visible,
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 
@@ -162,8 +155,31 @@ a:focus-visible {
 }
 
 .badge.active {
-  background: #332a12;
-  color: var(--accent);
+  background: var(--panel-2);
+  color: var(--ink);
+}
+
+/* a row of small facts: separate spans, never one dotted string */
+.facts {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+h1,
+h2,
+.brand {
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* song titles carry the display face; labels stay quiet */
+.names strong,
+.titles > span:first-child {
+  font-family: var(--display);
+  font-weight: 600;
 }
 
 .error {

@@ -1,7 +1,8 @@
 <script>
   import { createEventDispatcher, onMount, tick } from 'svelte'
+  import { X } from 'lucide-svelte'
   import { api } from './api.js'
-  import { meta, statusLabel } from './labels.js'
+  import { statusLabel } from './labels.js'
 
   const dispatch = createEventDispatcher()
 
@@ -146,21 +147,21 @@
 
   <div class="lists">
     {#each lists as l (l.id)}
-      <div class="card list">
+      <div class="list">
         <div class="head">
           <button class="open" on:click={() => dispatch('open', l)}>
             <span class="row-top">
               <strong>{l.name}</strong>
               <span class="badge {l.status}">{statusLabel(l.status)}</span>
             </span>
-            <span class="muted">
-              {meta(
-                l.source,
-                `top ${l.top_n}`,
-                `${l.songs} songs`,
-                `${l.matches} matches`,
-                l.status === 'active' ? `stable ${l.stable_streak}/${l.stable_limit}` : '',
-              )}
+            <span class="muted facts">
+              <span>{l.source}</span>
+              <span>top {l.top_n}</span>
+              <span>{l.songs} songs</span>
+              <span>{l.matches} matches</span>
+              {#if l.status === 'active'}
+                <span>stable {l.stable_streak}/{l.stable_limit}</span>
+              {/if}
             </span>
           </button>
           <button
@@ -168,7 +169,7 @@
             aria-label={`Delete ${l.name}`}
             on:click={() => remove(l)}
           >
-            {confirmingId === l.id ? 'Delete?' : '✕'}
+            {#if confirmingId === l.id}Delete?{:else}<X size={18} />{/if}
           </button>
         </div>
       </div>
@@ -231,18 +232,20 @@
     display: flex;
   }
   .lists {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
+    display: flex;
+    flex-direction: column;
   }
   .list {
-    transition:
-      transform 0.15s ease,
-      border-color 0.15s ease;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--line);
+    transition: background 0.15s ease;
   }
   .list:hover {
-    transform: translateY(-2px);
-    border-color: var(--accent);
+    background: var(--panel);
   }
   .head {
     display: flex;
@@ -281,20 +284,14 @@
     padding: 4px 10px;
     font-size: 13px;
     opacity: 0.75;
-    /* no lift, no reveal: the button keeps its place */
-    transform: none;
   }
   .del:hover,
   .del:focus-visible {
-    transform: none;
     opacity: 1;
   }
   @media (max-width: 720px) {
     .grid {
       grid-template-columns: 1fr 1fr;
-    }
-    .lists {
-      grid-template-columns: 1fr;
     }
   }
 </style>
