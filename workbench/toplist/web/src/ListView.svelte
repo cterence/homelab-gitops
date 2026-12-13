@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-svelte'
+  import { Pause, Play, Search, SkipBack, SkipForward, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { meta, statusLabel, trackLabel } from './labels.js'
   import { needsSeek } from './playback.js'

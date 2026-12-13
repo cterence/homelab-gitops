@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onMount, tick } from 'svelte'
-  import { X } from 'lucide-svelte'
+  import { X } from '@lucide/svelte'
   import { api } from './api.js'
   import { statusLabel } from './labels.js'
 

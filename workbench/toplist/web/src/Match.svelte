@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Equal, Pause, Play, SkipForward, Undo2, X } from 'lucide-svelte'
+  import { Equal, Pause, Play, SkipForward, Undo2, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { needsSeek } from './playback.js'
 
