@@ -120,7 +120,9 @@ go test ./...                       # offline suite
 
 `web/dist` is gitignored, so `go test` and `golangci-lint` need that UI build
 once; CI does it for you. The Dockerfile rebuilds the UI, so the image never
-serves a stale one.
+serves a stale one. The Go binary embeds `web/dist` at build time, so rebuild
+the binary after the UI build: a running dev server keeps serving whatever it
+embedded when it started.
 
 ## Schema
 
