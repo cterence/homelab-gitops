@@ -961,6 +961,8 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// the unmatched report persists with the pool until the next pull
+	s.nameMissedAlbums(r.Context(), l.Source, missed)
+
 	if err := s.store.SetUnmatched(r.Context(), id, missed); err != nil {
 		writeError(w, http.StatusInternalServerError, "saving unmatched report")
 
@@ -995,6 +997,48 @@ func (s *server) pinnedItem(ctx context.Context, jf *jfClient, t TopTrack) (*jfI
 	}
 
 	return item, err
+}
+
+// nameMissedAlbums fills in the album of the chart entries that missed. Only
+// the misses need it: the album is the one thing that tells two rows with the
+// same title and artist apart, and the chart carries just an album id.
+func (s *server) nameMissedAlbums(ctx context.Context, source string, missed []TopTrack) {
+	if source != "koito" {
+		return
+	}
+
+	m, err := s.store.Settings(ctx)
+	if err != nil {
+		return
+	}
+
+	base, key := configureURL(s.koitoURL, m["koito_url"]), m["koito_key"]
+	if base == "" || key == "" {
+		return
+	}
+
+	grp, gctx := errgroup.WithContext(ctx)
+	grp.SetLimit(poolWorkers)
+
+	for i := range missed {
+		if missed[i].Album != "" || missed[i].AlbumID == 0 {
+			continue
+		}
+
+		grp.Go(func() error {
+			title, err := koitoAlbumTitle(gctx, s.hc, base, key, missed[i].AlbumID)
+			if err != nil {
+				// a nameless row still beats a failed pull
+				return nil //nolint:nilerr
+			}
+
+			missed[i].Album = title
+
+			return nil
+		})
+	}
+
+	_ = grp.Wait()
 }
 
 func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {

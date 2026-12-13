@@ -14,12 +14,14 @@ import (
 )
 
 // TopTrack is one entry of a most-played chart from any source. Album is only
-// set when the source knows it; it tells apart two rows that share a title.
+// set when the source knows it, and AlbumID when it only knows the id: it tells
+// apart two rows that would otherwise read the same.
 type TopTrack struct {
-	Title  string
-	Artist string
-	Album  string
-	Plays  int
+	Title   string
+	Artist  string
+	Album   string
+	AlbumID int
+	Plays   int
 }
 
 func httpGet(ctx context.Context, hc *http.Client, u string, header map[string]string) ([]byte, int, error) {
@@ -67,7 +69,7 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 				Item struct {
 					Title       string                  `json:"title"`
 					Artists     []struct{ Name string } `json:"artists"`
-					Album       struct{ Title string }  `json:"album"`
+					AlbumID     int                     `json:"album_id"`
 					ListenCount int64                   `json:"listen_count"`
 				} `json:"item"`
 			} `json:"items"`
@@ -84,7 +86,7 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 			}
 
 			out = append(out, TopTrack{
-				Title: it.Item.Title, Artist: artist, Album: it.Item.Album.Title,
+				Title: it.Item.Title, Artist: artist, AlbumID: it.Item.AlbumID,
 				Plays: int(it.Item.ListenCount),
 			})
 		}
@@ -304,4 +306,28 @@ func matchTrack(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) 
 	}
 
 	return nil, nil
+}
+
+// koitoAlbumTitle names one album. The chart only carries album_id, so the
+// report cannot show an album name without asking for it.
+func koitoAlbumTitle(ctx context.Context, hc *http.Client, base, apiKey string, id int) (string, error) {
+	u := strings.TrimSuffix(base, "/") + "/apis/web/v1/album/" + strconv.Itoa(id)
+
+	body, status, err := httpGet(ctx, hc, u, map[string]string{"Authorization": "Token " + apiKey})
+	if err != nil {
+		return "", err
+	}
+
+	if status != http.StatusOK {
+		return "", fmt.Errorf("koito returned %d", status)
+	}
+
+	var out struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", err
+	}
+
+	return out.Title, nil
 }

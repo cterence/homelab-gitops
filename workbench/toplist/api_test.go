@@ -1094,3 +1094,92 @@ func TestAPIURLFromConfig(t *testing.T) {
 		t.Fatalf("quick connect should ignore the body url: %d %s", code, body)
 	}
 }
+
+func TestAPIMissedRowsCarryTheAlbum(t *testing.T) {
+	albums := map[string]string{"/apis/web/v1/album/11": "Reich: Drumming", "/apis/web/v1/album/12": "Six Pianos"}
+
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if title, ok := albums[r.URL.Path]; ok {
+			_, _ = fmt.Fprintf(w, `{"id":0,"title":%q}`, title)
+
+			return
+		}
+
+		// two chart entries that match, two that miss with only an album id
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Found One","artists":[{"name":"A"}],"album_id":1,"listen_count":3}},
+			{"item":{"title":"Found Two","artists":[{"name":"B"}],"album_id":2,"listen_count":2}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":11,"listen_count":2}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"album_id":12,"listen_count":1}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the library holds the two findable chart tracks and neither Six Pianos
+		known := map[string]string{"Found One": "A", "Found Two": "B"}
+
+		term := r.URL.Query().Get("SearchTerm")
+
+		artist, ok := known[term]
+		if !ok {
+			_, _ = io.WriteString(w, `{"Items":[]}`)
+
+			return
+		}
+
+		_, _ = fmt.Fprintf(w, `{"Items":[{"Id":%q,"Name":%q,"Artists":[%q],"RunTimeTicks":20000000}]}`,
+			term, term, artist)
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Albums","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
+	if code != 200 {
+		t.Fatalf("unmatched: %d %s", code, body)
+	}
+
+	var rows []struct {
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
+		Album  string `json:"album"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 2 {
+		t.Fatalf("both misses should be reported: %s", body)
+	}
+
+	// the two rows are told apart only by the album the chart id names
+	if rows[0].Album != "Reich: Drumming" || rows[1].Album != "Six Pianos" {
+		t.Fatalf("missed rows should carry their album: %+v", rows)
+	}
+}
