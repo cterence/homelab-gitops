@@ -1639,3 +1639,74 @@ func TestAPIMappings(t *testing.T) {
 		t.Fatalf("the pin should be gone: %d %s", code, body)
 	}
 }
+
+func TestAPIMappingsShowTarget(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/u/Items/it1":
+			_, _ = io.WriteString(w,
+				`{"Id":"it1","Name":"What Does Your Soul Look Like, Pt. 4","Artists":["DJ Shadow"],`+
+					`"Album":"Endtroducing.....","RunTimeTicks":20000000}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.store.SetMapping(ctx, "Soul Pt 4", "DJ Shadow", "it1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.store.SetMapping(ctx, "Gone", "SW.", "nope"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/mappings", "")
+	if code != 200 {
+		t.Fatalf("list pins: %d %s", code, body)
+	}
+
+	var pins []map[string]any
+	if err := json.Unmarshal([]byte(body), &pins); err != nil {
+		t.Fatalf("decode pins: %v", err)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, p := range pins {
+		byID[p["jf_id"].(string)] = p
+	}
+
+	if got := byID["it1"]["matched_title"]; got != "What Does Your Soul Look Like, Pt. 4" {
+		t.Fatalf("pin should name its target: %v in %s", got, body)
+	}
+
+	if got := byID["it1"]["matched_artist"]; got != "DJ Shadow" {
+		t.Fatalf("pin should name the target artist: %v in %s", got, body)
+	}
+
+	if got := byID["it1"]["matched_album"]; got != "Endtroducing....." {
+		t.Fatalf("pin should name the target album: %v in %s", got, body)
+	}
+
+	// a pin whose item is gone is still listed, target just left empty
+	if p, ok := byID["nope"]; !ok || p["matched_title"] != "" {
+		t.Fatalf("stale pin should be listed with an empty target: %s", body)
+	}
+}

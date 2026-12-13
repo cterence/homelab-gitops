@@ -66,7 +66,7 @@ cookie set by `POST /api/login`.
 | POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin; `{fill: true}` reads further down the chart until the pool reaches `pool_size` |
 | GET | `/api/lists/{id}/unmatched` | tracks the last pull could not match |
 | DELETE | `/api/lists/{id}/unmatched/{uid}` | dismiss one of them |
-| GET | `/api/mappings` | the hand matches every pull replays first |
+| GET | `/api/mappings` | the hand matches every pull replays first, each with the Jellyfin item it points at (`matched_title`, `matched_artist`, `matched_album`, empty when the item no longer resolves) |
 | DELETE | `/api/mappings?title=&artist=` | forget one |
 | GET | `/api/lists/{id}/match` | next pair; `?avoid=a,b` skips two song ids |
 | POST | `/api/lists/{id}/match` | `{left, right, winner}` (winner `0` = tie, else one of the pair) |

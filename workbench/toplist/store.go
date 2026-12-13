@@ -862,6 +862,10 @@ type MappingRow struct {
 	Title  string
 	Artist string
 	JfID   string
+
+	MatchedTitle  string
+	MatchedArtist string
+	MatchedAlbum  string
 }
 
 func (s *Store) Mappings(ctx context.Context) ([]MappingRow, error) {

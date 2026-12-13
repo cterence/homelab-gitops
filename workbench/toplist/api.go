@@ -1441,7 +1441,8 @@ func passthrough(w http.ResponseWriter, r *http.Request, u, token string) {
 }
 
 // handleMappings lists the pins: chart text to Jellyfin item, the hand matches
-// every pull replays first.
+// every pull replays first. Each pin's target is resolved so the settings
+// screen can show what the match actually points at.
 func (s *server) handleMappings(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.store.Mappings(r.Context())
 	if err != nil {
@@ -1450,9 +1451,37 @@ func (s *server) handleMappings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if jf, err := s.jellyfin(r.Context()); err == nil {
+		grp := errgroup.Group{}
+		grp.SetLimit(4)
+
+		for i := range rows {
+			grp.Go(func() error {
+				item, err := jf.item(r.Context(), rows[i].JfID)
+				if err != nil {
+					// a stale or unreachable target lists with no name; the
+					// next pull forgets pins that no longer resolve
+					return nil
+				}
+
+				rows[i].MatchedTitle = item.Name
+				rows[i].MatchedArtist = item.artist()
+				rows[i].MatchedAlbum = item.Album
+
+				return nil
+			})
+		}
+
+		_ = grp.Wait()
+	}
+
 	out := make([]map[string]any, len(rows))
 	for i, m := range rows {
-		out[i] = map[string]any{"title": m.Title, "artist": m.Artist, "jf_id": m.JfID}
+		out[i] = map[string]any{
+			"title": m.Title, "artist": m.Artist, "jf_id": m.JfID,
+			"matched_title": m.MatchedTitle, "matched_artist": m.MatchedArtist,
+			"matched_album": m.MatchedAlbum,
+		}
 	}
 
 	writeJSON(w, http.StatusOK, out)

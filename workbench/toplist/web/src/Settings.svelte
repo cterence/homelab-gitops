@@ -286,6 +286,13 @@
         <span class="titles">
           <span>{p.title || 'Untitled'}</span>
           <span class="muted">{p.artist}</span>
+          {#if p.matched_title}
+            <span class="muted target">
+              {p.matched_title} · {p.matched_artist}{#if p.matched_album} · {p.matched_album}{/if}
+            </span>
+          {:else}
+            <span class="muted target">target unavailable</span>
+          {/if}
         </span>
         <button
           class="btn danger"
@@ -353,6 +360,9 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+  }
+  .pinrow .target {
+    font-size: 14px;
   }
   .qc {
     display: flex;
