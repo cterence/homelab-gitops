@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { api } from './api.js'
 
   let settings = null
@@ -14,8 +14,14 @@
   let jfErr = ''
   let statsMsg = ''
   let statsErr = ''
+  // quick connect: the server hands out a code, Jellyfin approves it, the
+  // browser polls until it does, so no password is typed into this app
+  let qc = null
+  let qcBusy = false
+  let qcTimer = null
 
   onMount(refresh)
+  onDestroy(() => clearTimeout(qcTimer))
 
   async function refresh() {
     try {
@@ -43,6 +49,44 @@
     } catch (e) {
       jfErr = e.message
     }
+  }
+
+  async function startQuickConnect() {
+    jfErr = jfMsg = ''
+    qcBusy = true
+    try {
+      const res = await api('/api/jellyfin/quickconnect', { method: 'POST', body: { url: jfURL } })
+      qc = { code: res.code, secret: res.secret, url: jfURL }
+      pollQuickConnect()
+    } catch (e) {
+      jfErr = e.message
+    }
+    qcBusy = false
+  }
+
+  async function pollQuickConnect() {
+    try {
+      const res = await api('/api/jellyfin/quickconnect/connect', {
+        method: 'POST',
+        body: { url: qc.url, secret: qc.secret },
+      })
+      if (res.user) {
+        qc = null
+        jfMsg = `Connected to Jellyfin as ${res.user}`
+        await refresh()
+        return
+      }
+    } catch (e) {
+      jfErr = e.message
+      qc = null
+      return
+    }
+    qcTimer = setTimeout(pollQuickConnect, 2000)
+  }
+
+  function cancelQuickConnect() {
+    clearTimeout(qcTimer)
+    qc = null
   }
 
   async function saveStats() {
@@ -95,32 +139,52 @@
     {:else}
       <p class="muted">Your library streams directly from Jellyfin.</p>
     {/if}
-    <form on:submit|preventDefault={saveJellyfin}>
-      <div class="grid">
-        <div class="field">
-          <label for="jfurl">Server URL</label>
-          <input id="jfurl" bind:value={jfURL} placeholder="https://jellyfin.example.com" />
-        </div>
-        <div class="field">
-          <label for="jfuser">Username</label>
-          <input id="jfuser" bind:value={jfUser} autocomplete="username" />
-        </div>
-        <div class="field">
-          <label for="jfpass">Password</label>
-          <input id="jfpass" type="password" bind:value={jfPass} autocomplete="current-password" />
-        </div>
+    <div class="field">
+      <label for="jfurl">Server URL</label>
+      <input id="jfurl" bind:value={jfURL} placeholder="https://jellyfin.example.com" />
+    </div>
+
+    {#if qc}
+      <div class="qc">
+        <p>Open Jellyfin, then enter this code under your user menu → Quick Connect:</p>
+        <p class="code">{qc.code}</p>
+        <p class="muted" role="status">Waiting for approval…</p>
+        <button class="btn" type="button" on:click={cancelQuickConnect}>Cancel</button>
       </div>
-      <p class="error" role="alert">{jfErr}</p>
-      <p class="ok" role="status">{jfMsg}</p>
+    {:else}
       <div class="row">
-        <button class="btn primary" type="submit">Connect</button>
+        <button class="btn primary" type="button" disabled={qcBusy} on:click={startQuickConnect}>
+          {qcBusy ? 'Starting…' : 'Quick Connect'}
+        </button>
         {#if jfConnected}
           <button class="btn danger" type="button" on:click={() => disconnect('jellyfin')}>
             Disconnect
           </button>
         {/if}
       </div>
-    </form>
+    {/if}
+
+    <p class="error" role="alert">{jfErr}</p>
+    <p class="ok" role="status">{jfMsg}</p>
+
+    <details class="fallback">
+      <summary>Sign in with a password instead</summary>
+      <form on:submit|preventDefault={saveJellyfin}>
+        <div class="grid">
+          <div class="field">
+            <label for="jfuser">Username</label>
+            <input id="jfuser" bind:value={jfUser} autocomplete="username" />
+          </div>
+          <div class="field">
+            <label for="jfpass">Password</label>
+            <input id="jfpass" type="password" bind:value={jfPass} autocomplete="current-password" />
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn" type="submit">Connect</button>
+        </div>
+      </form>
+    </details>
   </section>
 
   <section class="card">
@@ -207,6 +271,31 @@
   }
   .ok {
     color: #8fce74;
+  }
+  .qc {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 32px;
+    letter-spacing: 6px;
+    color: var(--accent);
+  }
+  .fallback summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .fallback form {
+    margin-top: 14px;
   }
   @media (max-width: 640px) {
     .grid {

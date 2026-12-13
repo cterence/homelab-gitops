@@ -219,17 +219,30 @@ func titleCore(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// searchTerm tidies a chart title before it goes to Jellyfin. A stray space
+// before the punctuation ("Like , Pt. 4") makes the server miss the item whose
+// name is "Like, Pt. 4", and the score would have accepted it.
+func searchTerm(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+
+	for _, p := range []string{",", ".", ";", ":", "!", "?", ")", "]"} {
+		s = strings.ReplaceAll(s, " "+p, p)
+	}
+
+	return s
+}
+
 // matchTrack resolves a chart entry to a Jellyfin audio item. Several query
 // shapes are tried so slightly different names still land: the full title,
 // the title without version noise, then title plus artist.
 func matchTrack(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) {
-	terms := []string{t.Title}
+	terms := []string{searchTerm(t.Title)}
 
 	if core := titleCore(t.Title); core != t.Title {
-		terms = append(terms, core)
+		terms = append(terms, searchTerm(core))
 	}
 
-	terms = append(terms, t.Title+" "+t.Artist)
+	terms = append(terms, searchTerm(t.Title+" "+t.Artist))
 
 	// last resort: the item's title may differ entirely, the artist still finds it
 	if t.Artist != "" {

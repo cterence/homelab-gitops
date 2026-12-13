@@ -33,6 +33,9 @@ const maxLoginFailures = 10
 // poolWorkers bounds the concurrent Jellyfin lookups of one pool pull.
 const poolWorkers = 8
 
+// maxPoolPull caps how many chart tracks one pull asks the stats source for.
+const maxPoolPull = 500
+
 // settingsGroups maps a disconnect target to the stored keys it clears.
 var settingsGroups = map[string][]string{
 	"jellyfin": {"jellyfin_url", "jellyfin_token", "jellyfin_user_id", "jellyfin_user_name"},
@@ -48,6 +51,8 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("POST /settings", s.handleSaveSettings)
 	api.HandleFunc("DELETE /settings/{key}", s.handleDeleteSettings)
 	api.HandleFunc("POST /jellyfin/login", s.handleJellyfinLogin)
+	api.HandleFunc("POST /jellyfin/quickconnect", s.handleQuickConnectStart)
+	api.HandleFunc("POST /jellyfin/quickconnect/connect", s.handleQuickConnectPoll)
 	api.HandleFunc("GET /jellyfin/search", s.handleJellyfinSearch)
 	api.HandleFunc("GET /lists", s.handleGetLists)
 	api.HandleFunc("POST /lists", s.handleCreateList)
@@ -58,7 +63,7 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("PUT /lists/{id}/songs/{sid}", s.handleRematchSong)
 	api.HandleFunc("POST /lists/{id}/pool", s.handleBuildPool)
 	api.HandleFunc("GET /lists/{id}/unmatched", s.handleUnmatched)
-	api.HandleFunc("DELETE /lists/{id}/unmatched", s.handleDismissUnmatched)
+	api.HandleFunc("DELETE /lists/{id}/unmatched/{uid}", s.handleDismissUnmatched)
 	api.HandleFunc("GET /lists/{id}/match", s.handleNextMatch)
 	api.HandleFunc("POST /lists/{id}/match", s.handleRecordMatch)
 	api.HandleFunc("POST /lists/{id}/undo", s.handleUndo)
@@ -370,19 +375,97 @@ func (s *server) handleJellyfinLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
-	for k, v := range map[string]string{
-		"jellyfin_url": body.URL, "jellyfin_token": token,
-		"jellyfin_user_id": userID, "jellyfin_user_name": userName,
-	} {
-		if err := s.store.SetSetting(ctx, k, v); err != nil {
-			writeError(w, http.StatusInternalServerError, "saving jellyfin settings")
+	if err := s.saveJellyfin(r.Context(), body.URL, token, userID, userName); err != nil {
+		writeError(w, http.StatusInternalServerError, "saving jellyfin settings")
 
-			return
-		}
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"user": userName})
+}
+
+// saveJellyfin stores what a login produced: the token and who it belongs to.
+// The password is never kept.
+func (s *server) saveJellyfin(ctx context.Context, url, token, userID, userName string) error {
+	for k, v := range map[string]string{
+		"jellyfin_url": url, "jellyfin_token": token,
+		"jellyfin_user_id": userID, "jellyfin_user_name": userName,
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// handleQuickConnectStart returns the code the user types into Jellyfin, so
+// the password never reaches this server.
+func (s *server) handleQuickConnectStart(w http.ResponseWriter, r *http.Request) {
+	var body struct{ URL string }
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	body.URL = strings.TrimSuffix(body.URL, "/")
+	if body.URL == "" {
+		writeError(w, http.StatusBadRequest, "server url is required")
+
+		return
+	}
+
+	code, secret, err := (&jfClient{base: body.URL, hc: s.hc}).quickConnectStart(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"code": code, "secret": secret})
+}
+
+// handleQuickConnectPoll answers 202 until the code is approved, then logs in.
+func (s *server) handleQuickConnectPoll(w http.ResponseWriter, r *http.Request) {
+	var body struct{ URL, Secret string }
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	body.URL = strings.TrimSuffix(body.URL, "/")
+
+	jf := &jfClient{base: body.URL, hc: s.hc}
+
+	approved, err := jf.quickConnectApproved(r.Context(), body.Secret)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	if !approved {
+		writeJSON(w, http.StatusAccepted, map[string]any{"approved": false})
+
+		return
+	}
+
+	token, userID, userName, err := jf.quickConnectLogin(r.Context(), body.Secret)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	if err := s.saveJellyfin(r.Context(), body.URL, token, userID, userName); err != nil {
+		writeError(w, http.StatusInternalServerError, "saving jellyfin settings")
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"approved": true, "user": userName})
 }
 
 func (s *server) handleJellyfinSearch(w http.ResponseWriter, r *http.Request) {
@@ -737,7 +820,25 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, err := s.topTracks(r.Context(), l.Source, l.PoolSize)
+	// fill pulls extra chart tracks so the pool still reaches pool_size when
+	// some of them are missing from Jellyfin; without it the pull takes the
+	// chart as-is and reports what it could not match.
+	var body struct {
+		Fill bool `json:"fill"`
+	}
+
+	if err := readJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	want := l.PoolSize
+	if body.Fill {
+		want = min(2*l.PoolSize, maxPoolPull)
+	}
+
+	tracks, err := s.topTracks(r.Context(), l.Source, want)
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -799,6 +900,12 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	var missed []TopTrack
 
 	for _, m := range found {
+		// a filling pull stops reading the chart once the pool is full, so the
+		// unmatched report only lists what stood between the chart top and it
+		if body.Fill && len(songs) >= l.PoolSize {
+			break
+		}
+
 		if m.miss != nil {
 			skipped++
 
@@ -851,7 +958,7 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, len(rows))
 	for i, u := range rows {
-		out[i] = map[string]any{"title": u.Title, "artist": u.Artist}
+		out[i] = map[string]any{"id": u.ID, "title": u.Title, "artist": u.Artist}
 	}
 
 	writeJSON(w, http.StatusOK, out)
@@ -865,16 +972,20 @@ func (s *server) handleDismissUnmatched(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	title := r.URL.Query().Get("title")
-	artist := r.URL.Query().Get("artist")
-
-	if title == "" {
-		writeError(w, http.StatusBadRequest, "title is required")
+	uid, err := pathID(r, "uid")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad unmatched id")
 
 		return
 	}
 
-	if err := s.store.DismissUnmatched(r.Context(), id, title, artist); err != nil {
+	if err := s.store.DismissUnmatched(r.Context(), id, uid); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "unmatched track not found")
+
+			return
+		}
+
 		writeError(w, http.StatusInternalServerError, "dismissing unmatched")
 
 		return

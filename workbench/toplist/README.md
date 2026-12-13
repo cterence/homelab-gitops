@@ -12,6 +12,12 @@ top N has stopped changing.
 - **Koito** (default), **Last.fm** or Jellyfin play counts — supply the
   "most listened" chart each list pools from.
 
+Jellyfin login uses Quick Connect: the app shows a code, you approve it in a
+Jellyfin client you are already signed in to, and the app stores only the
+resulting token. Password login stays as a fallback for servers with Quick
+Connect disabled. Koito and Last.fm have no OAuth, so their API keys are pasted
+in Settings — they are scoped read tokens, not passwords.
+
 ## Configuration
 
 Flags (env override in parentheses):
@@ -41,7 +47,9 @@ cookie set by `POST /api/login`.
 | GET | `/health` | probe (no auth) |
 | GET/POST | `/api/settings` | read stats-source config / save keys |
 | DELETE | `/api/settings/{key}` | clear `jellyfin`, `koito` or `lastfm` |
-| POST | `/api/jellyfin/login` | `{url, username, password}` → stores Jellyfin token |
+| POST | `/api/jellyfin/quickconnect` | `{url}` → `{code, secret}` device-code login |
+| POST | `/api/jellyfin/quickconnect/connect` | `{url, secret}` → 202 until the code is approved, then stores the token |
+| POST | `/api/jellyfin/login` | `{url, username, password}` → stores Jellyfin token (fallback when Quick Connect is off) |
 | GET | `/api/jellyfin/search?q=` | Jellyfin audio search |
 | GET | `/api/lists` | all lists with status and match counts |
 | POST | `/api/lists` | `{name, source: koito\|lastfm\|jellyfin, top_n, pool_size}` |
@@ -50,9 +58,9 @@ cookie set by `POST /api/login`.
 | POST | `/api/lists/{id}/songs` | `{jf_id}` manual add |
 | PUT | `/api/lists/{id}/songs/{sid}` | `{jf_id}` re-point one song at another Jellyfin item |
 | DELETE | `/api/lists/{id}/songs/{sid}` | manual remove |
-| POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin |
+| POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin; `{fill: true}` reads further down the chart until the pool reaches `pool_size` |
 | GET | `/api/lists/{id}/unmatched` | tracks the last pull could not match |
-| DELETE | `/api/lists/{id}/unmatched?title=&artist=` | dismiss one of them |
+| DELETE | `/api/lists/{id}/unmatched/{uid}` | dismiss one of them |
 | GET | `/api/lists/{id}/match` | next pair; `?avoid=a,b` skips two song ids |
 | POST | `/api/lists/{id}/match` | `{left, right, winner}` (winner `0` = tie, else one of the pair) |
 | POST | `/api/lists/{id}/undo` | drop last match, replay the rest |

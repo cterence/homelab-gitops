@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -467,14 +469,32 @@ func TestAPIUnmatched(t *testing.T) {
 		t.Fatalf("unmatched should list stored tracks: %d %s", code, body)
 	}
 
+	if !strings.Contains(body, `"id":`) {
+		t.Fatalf("each unmatched row needs its own id: %s", body)
+	}
+
+	var rows []struct {
+		ID     int64  `json:"id"`
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	// dismissing one row by id must leave the other alone, even same title
 	if code, _ := do(t, c, "DELETE",
-		ts.URL+"/api/lists/1/unmatched?title=Lost+Song&artist=Someone", ""); code != 204 {
+		fmt.Sprintf("%s/api/lists/1/unmatched/%d", ts.URL, rows[0].ID), ""); code != 204 {
 		t.Fatal("dismiss unmatched")
 	}
 
 	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
-	if code != 200 || strings.Contains(body, "Lost Song") || !strings.Contains(body, "Odd Name") {
+	if code != 200 || strings.Contains(body, rows[0].Title) || !strings.Contains(body, "Odd Name") {
 		t.Fatalf("dismissed entry should be gone: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "DELETE", ts.URL+"/api/lists/1/unmatched/9999", ""); code != http.StatusNotFound {
+		t.Fatalf("dismissing a missing row: got %d %s, want 404", code, body)
 	}
 }
 
@@ -696,5 +716,171 @@ func TestAPILoginRateLimit(t *testing.T) {
 
 	if code, body := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != http.StatusTooManyRequests {
 		t.Fatalf("the right token must stay blocked while limited: got %d %s", code, body)
+	}
+}
+
+func TestAPIPoolFill(t *testing.T) {
+	// the chart top is three tracks the library does not have, so a pull of
+	// pool_size entries matches nothing and only a filling pull gets a pool
+	chart := []string{"Ghost One", "Ghost Two", "Ghost Three", "Real A", "Real B", "Real C"}
+	real := map[string]string{"Real A": "Artist A", "Real B": "Artist B", "Real C": "Artist C"}
+
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Token k" {
+			t.Errorf("koito auth header: %q", got)
+		}
+
+		var b strings.Builder
+
+		b.WriteString(`{"items":[`)
+
+		for i, title := range chart {
+			if i > 0 {
+				b.WriteString(",")
+			}
+
+			artist := "Nobody"
+			if a, ok := real[title]; ok {
+				artist = a
+			}
+
+			fmt.Fprintf(&b, `{"item":{"title":%q,"artists":[{"name":%q}],"listen_count":10}}`, title, artist)
+		}
+
+		b.WriteString(`],"has_next_page":false}`)
+		_, _ = io.WriteString(w, b.String())
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+
+		b.WriteString(`{"Items":[`)
+
+		if artist, ok := real[r.URL.Query().Get("SearchTerm")]; ok {
+			fmt.Fprintf(&b, `{"Id":%q,"Name":%q,"Artists":[%q],"RunTimeTicks":2000000000}`,
+				"id-"+artist, r.URL.Query().Get("SearchTerm"), artist)
+		}
+
+		b.WriteString(`]}`)
+		_, _ = io.WriteString(w, b.String())
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Fill","source":"koito","top_n":2,"pool_size":3}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != http.StatusUnprocessableEntity {
+		t.Fatalf("a pull that only reaches missing tracks should fail: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", `{"fill":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("filling pull: %d %s", code, body)
+	}
+
+	var res struct {
+		Added   int `json:"added"`
+		Skipped int `json:"skipped"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Added != 3 || res.Skipped != 3 {
+		t.Fatalf("fill should stop at pool_size: %+v", res)
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
+	if code != 200 || strings.Count(body, `"title":`) != 3 {
+		t.Fatalf("unmatched should list the three gaps only: %d %s", code, body)
+	}
+}
+
+func TestAPIQuickConnect(t *testing.T) {
+	var approved atomic.Bool
+
+	approved.Store(false)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			t.Errorf("%s needs the client auth header", r.URL.Path)
+		}
+
+		switch r.URL.Path {
+		case "/QuickConnect/Initiate":
+			_, _ = io.WriteString(w, `{"Code":"123456","Secret":"sec"}`)
+		case "/QuickConnect/Connect":
+			if r.URL.Query().Get("secret") != "sec" {
+				t.Errorf("poll secret: %q", r.URL.Query().Get("secret"))
+			}
+
+			_, _ = fmt.Fprintf(w, `{"Authenticated":%t}`, approved.Load())
+		case "/Users/AuthenticateWithQuickConnect":
+			var body struct{ Secret string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Secret != "sec" {
+				t.Errorf("exchange body: %+v %v", body, err)
+			}
+
+			_, _ = io.WriteString(w, `{"AccessToken":"tk","User":{"Id":"u1","Name":"me"}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect", `{"url":"`+jf.URL+`/"}`)
+	if code != 200 || !strings.Contains(body, `"code":"123456"`) || !strings.Contains(body, `"secret":"sec"`) {
+		t.Fatalf("initiate: %d %s", code, body)
+	}
+
+	poll := `{"url":"` + jf.URL + `","secret":"sec"}`
+
+	code, body = do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect/connect", poll)
+	if code != http.StatusAccepted || !strings.Contains(body, `"approved":false`) {
+		t.Fatalf("unapproved poll should stay pending: %d %s", code, body)
+	}
+
+	approved.Store(true)
+
+	code, body = do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect/connect", poll)
+	if code != 200 || !strings.Contains(body, `"user":"me"`) {
+		t.Fatalf("approved poll should log in: %d %s", code, body)
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/settings", "")
+	if code != 200 || !strings.Contains(body, `"url":"`+jf.URL+`"`) || !strings.Contains(body, `"user":"me"`) {
+		t.Fatalf("login should be stored: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect", `{"url":""}`); code != 400 {
+		t.Fatalf("missing url: got %d %s, want 400", code, body)
 	}
 }

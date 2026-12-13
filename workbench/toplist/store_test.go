@@ -28,6 +28,78 @@ func seedList(t *testing.T, store *Store, name string, n int) int64 {
 	return id
 }
 
+func TestSetUnmatchedCollapsesRepeats(t *testing.T) {
+	store, err := openStore(t.TempDir() + "/store.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+
+	id := seedList(t, store, "um", 1)
+
+	// the chart lists the same track twice; nothing in the payload tells the
+	// two rows apart, so storing both would only offer an unusable choice
+	twice := TopTrack{Title: "Six Pianos", Artist: "Steve Reich"}
+
+	if err := store.SetUnmatched(ctx, id, []TopTrack{twice, twice, {Title: "Other", Artist: "Someone"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := store.UnmatchedFor(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 2 {
+		t.Fatalf("repeated tracks should collapse: got %d rows %+v", len(rows), rows)
+	}
+}
+
+func TestDismissUnmatchedByID(t *testing.T) {
+	store, err := openStore(t.TempDir() + "/store.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+
+	id := seedList(t, store, "um", 1)
+
+	if err := store.SetUnmatched(ctx, id, []TopTrack{
+		{Title: "Six Pianos", Artist: "Steve Reich"},
+		{Title: "Piano Phase", Artist: "Steve Reich"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := store.UnmatchedFor(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DismissUnmatched(ctx, id, rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	left, err := store.UnmatchedFor(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(left) != 1 || left[0].ID != rows[1].ID {
+		t.Fatalf("dismissing by id must remove exactly one row: %+v", left)
+	}
+
+	if err := store.DismissUnmatched(ctx, id, rows[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dismissing a missing row: got %v, want ErrNotFound", err)
+	}
+}
+
 func TestDeleteListKeepsOtherLists(t *testing.T) {
 	store, err := openStore(t.TempDir() + "/store.db")
 	if err != nil {
