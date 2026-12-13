@@ -1,7 +1,7 @@
 # Build stage: Kaniko clones the repo into a scratch context and runs this
 # Dockerfile, so the source tree is available. The frontend is built first so
 # the Go embed picks it up; web/dist is also committed for offline go test.
-FROM mirror.gcr.io/library/node:22-alpine AS web
+FROM mirror.gcr.io/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
