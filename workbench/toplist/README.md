@@ -52,7 +52,7 @@ cookie set by `POST /api/login`.
 | DELETE | `/api/lists/{id}/songs/{sid}` | manual remove |
 | POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin |
 | GET | `/api/lists/{id}/unmatched` | tracks the last pull could not match |
-| DELETE | `/api/lists/{id}/unmatched?title=&artist=` | dismiss one of them |
+| DELETE | `/api/lists/{id}/unmatched/{uid}` | dismiss one of them |
 | GET | `/api/lists/{id}/match` | next pair; `?avoid=a,b` skips two song ids |
 | POST | `/api/lists/{id}/match` | `{left, right, winner}` (winner `0` = tie, else one of the pair) |
 | POST | `/api/lists/{id}/undo` | drop last match, replay the rest |

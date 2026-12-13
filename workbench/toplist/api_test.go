@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -467,14 +468,32 @@ func TestAPIUnmatched(t *testing.T) {
 		t.Fatalf("unmatched should list stored tracks: %d %s", code, body)
 	}
 
+	if !strings.Contains(body, `"id":`) {
+		t.Fatalf("each unmatched row needs its own id: %s", body)
+	}
+
+	var rows []struct {
+		ID     int64  `json:"id"`
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
+	}
+	if err := json.Unmarshal([]byte(body), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	// dismissing one row by id must leave the other alone, even same title
 	if code, _ := do(t, c, "DELETE",
-		ts.URL+"/api/lists/1/unmatched?title=Lost+Song&artist=Someone", ""); code != 204 {
+		fmt.Sprintf("%s/api/lists/1/unmatched/%d", ts.URL, rows[0].ID), ""); code != 204 {
 		t.Fatal("dismiss unmatched")
 	}
 
 	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
-	if code != 200 || strings.Contains(body, "Lost Song") || !strings.Contains(body, "Odd Name") {
+	if code != 200 || strings.Contains(body, rows[0].Title) || !strings.Contains(body, "Odd Name") {
 		t.Fatalf("dismissed entry should be gone: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "DELETE", ts.URL+"/api/lists/1/unmatched/9999", ""); code != http.StatusNotFound {
+		t.Fatalf("dismissing a missing row: got %d %s, want 404", code, body)
 	}
 }
 
