@@ -717,3 +717,101 @@ func TestAPILoginRateLimit(t *testing.T) {
 		t.Fatalf("the right token must stay blocked while limited: got %d %s", code, body)
 	}
 }
+
+func TestAPIPoolFill(t *testing.T) {
+	// the chart top is three tracks the library does not have, so a pull of
+	// pool_size entries matches nothing and only a filling pull gets a pool
+	chart := []string{"Ghost One", "Ghost Two", "Ghost Three", "Real A", "Real B", "Real C"}
+	real := map[string]string{"Real A": "Artist A", "Real B": "Artist B", "Real C": "Artist C"}
+
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Token k" {
+			t.Errorf("koito auth header: %q", got)
+		}
+
+		var b strings.Builder
+
+		b.WriteString(`{"items":[`)
+
+		for i, title := range chart {
+			if i > 0 {
+				b.WriteString(",")
+			}
+
+			artist := "Nobody"
+			if a, ok := real[title]; ok {
+				artist = a
+			}
+
+			fmt.Fprintf(&b, `{"item":{"title":%q,"artists":[{"name":%q}],"listen_count":10}}`, title, artist)
+		}
+
+		b.WriteString(`],"has_next_page":false}`)
+		_, _ = io.WriteString(w, b.String())
+	}))
+	t.Cleanup(koito.Close)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+
+		b.WriteString(`{"Items":[`)
+
+		if artist, ok := real[r.URL.Query().Get("SearchTerm")]; ok {
+			fmt.Fprintf(&b, `{"Id":%q,"Name":%q,"Artists":[%q],"RunTimeTicks":2000000000}`,
+				"id-"+artist, r.URL.Query().Get("SearchTerm"), artist)
+		}
+
+		b.WriteString(`]}`)
+		_, _ = io.WriteString(w, b.String())
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Fill","source":"koito","top_n":2,"pool_size":3}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != http.StatusUnprocessableEntity {
+		t.Fatalf("a pull that only reaches missing tracks should fail: %d %s", code, body)
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", `{"fill":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("filling pull: %d %s", code, body)
+	}
+
+	var res struct {
+		Added   int `json:"added"`
+		Skipped int `json:"skipped"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Added != 3 || res.Skipped != 3 {
+		t.Fatalf("fill should stop at pool_size: %+v", res)
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
+	if code != 200 || strings.Count(body, `"title":`) != 3 {
+		t.Fatalf("unmatched should list the three gaps only: %d %s", code, body)
+	}
+}

@@ -17,6 +17,8 @@
   let msg = ''
   let unmatched = []
   let poolOpen = false
+  // a chart rarely matches end to end: reading past pool_size keeps the pool
+  let fillPool = true
   // a precondition failure is almost always missing Settings, so link there
   let errHref = ''
 
@@ -88,7 +90,7 @@
     errHref = ''
     busy = true
     try {
-      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
+      const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST', body: { fill: fillPool } })
       msg = `Pooled ${res.added} songs (${res.skipped} unmatched in Jellyfin)`
       await refresh()
       // pool is filled: collapse it so Start ranking is the obvious next step
@@ -505,7 +507,7 @@
       {/if}
 
       {#if list.status === 'pooling'}
-        <div class="row">
+        <div class="row poolbar">
           <button
             class="btn"
             class:danger={armed === 'pull'}
@@ -514,6 +516,11 @@
           >
             {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
           </button>
+
+          <label class="check">
+            <input type="checkbox" bind:checked={fillPool} disabled={busy} />
+            <span>Fill to {list.pool_size} songs</span>
+          </label>
         </div>
 
         <div class="addsearch">
@@ -699,6 +706,23 @@
   .row.between {
     justify-content: space-between;
     flex-wrap: wrap;
+  }
+  .poolbar {
+    flex-wrap: wrap;
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    min-height: 44px;
+    font-size: 14px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .check input {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
   }
   h2,
   p {
