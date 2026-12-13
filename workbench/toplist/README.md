@@ -50,7 +50,7 @@ cookie set by `POST /api/login`.
 | POST | `/api/lists/{id}/songs` | `{jf_id}` manual add |
 | PUT | `/api/lists/{id}/songs/{sid}` | `{jf_id}` re-point one song at another Jellyfin item |
 | DELETE | `/api/lists/{id}/songs/{sid}` | manual remove |
-| POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin |
+| POST | `/api/lists/{id}/pool` | pull top-played and match to Jellyfin; `{fill: true}` reads further down the chart until the pool reaches `pool_size` |
 | GET | `/api/lists/{id}/unmatched` | tracks the last pull could not match |
 | DELETE | `/api/lists/{id}/unmatched?title=&artist=` | dismiss one of them |
 | GET | `/api/lists/{id}/match` | next pair; `?avoid=a,b` skips two song ids |

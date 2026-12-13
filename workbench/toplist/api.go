@@ -33,6 +33,9 @@ const maxLoginFailures = 10
 // poolWorkers bounds the concurrent Jellyfin lookups of one pool pull.
 const poolWorkers = 8
 
+// maxPoolPull caps how many chart tracks one pull asks the stats source for.
+const maxPoolPull = 500
+
 // settingsGroups maps a disconnect target to the stored keys it clears.
 var settingsGroups = map[string][]string{
 	"jellyfin": {"jellyfin_url", "jellyfin_token", "jellyfin_user_id", "jellyfin_user_name"},
@@ -737,7 +740,25 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracks, err := s.topTracks(r.Context(), l.Source, l.PoolSize)
+	// fill pulls extra chart tracks so the pool still reaches pool_size when
+	// some of them are missing from Jellyfin; without it the pull takes the
+	// chart as-is and reports what it could not match.
+	var body struct {
+		Fill bool `json:"fill"`
+	}
+
+	if err := readJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	want := l.PoolSize
+	if body.Fill {
+		want = min(2*l.PoolSize, maxPoolPull)
+	}
+
+	tracks, err := s.topTracks(r.Context(), l.Source, want)
 	if err != nil {
 		writeError(w, http.StatusPreconditionFailed, err.Error())
 
@@ -799,6 +820,12 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	var missed []TopTrack
 
 	for _, m := range found {
+		// a filling pull stops reading the chart once the pool is full, so the
+		// unmatched report only lists what stood between the chart top and it
+		if body.Fill && len(songs) >= l.PoolSize {
+			break
+		}
+
 		if m.miss != nil {
 			skipped++
 
