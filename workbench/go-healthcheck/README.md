@@ -51,3 +51,4 @@ Consumed by `k8s-apps/go-healthcheck` as a Deployment behind the
 matching `build.yaml`. The chart
 generates `config.yaml` from the `urls` and `cnpgClusters` values and mounts
 it at `/app/config.yaml`.
+
