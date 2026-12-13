@@ -14,6 +14,9 @@
   let jfErr = ''
   let statsMsg = ''
   let statsErr = ''
+  // hand matches the pull replays before it searches, kept per chart entry
+  let pins = []
+  let pinsErr = ''
   // quick connect: the server hands out a code, Jellyfin approves it, the
   // browser polls until it does, so no password is typed into this app
   let qc = null
@@ -33,6 +36,28 @@
       lastfmUser = settings.lastfm.user || lastfmUser
     } catch (e) {
       statsErr = e.message
+    }
+
+    await loadPins()
+  }
+
+  async function loadPins() {
+    try {
+      pins = await api('/api/mappings')
+    } catch (e) {
+      pinsErr = e.message
+    }
+  }
+
+  async function dropPin(p) {
+    pinsErr = ''
+    try {
+      await api(`/api/mappings?title=${encodeURIComponent(p.title)}&artist=${encodeURIComponent(p.artist)}`, {
+        method: 'DELETE',
+      })
+      await loadPins()
+    } catch (e) {
+      pinsErr = e.message
     }
   }
 
@@ -248,6 +273,32 @@
       </div>
     </form>
   </section>
+
+  <section class="card">
+    <h2>Hand matches</h2>
+    <p class="muted">
+      Chart entries matched by hand. Every pull resolves them before searching,
+      so a wrong one silently overrides the match.
+    </p>
+    {#if pinsErr}<p class="error" role="alert">{pinsErr}</p>{/if}
+    {#each pins as p (p.title + '\u0000' + p.artist)}
+      <div class="pinrow">
+        <span class="titles">
+          <span>{p.title || 'Untitled'}</span>
+          <span class="muted">{p.artist}</span>
+        </span>
+        <button
+          class="btn danger"
+          on:click={() => dropPin(p)}
+          aria-label={`Forget the match for ${p.title}`}
+        >
+          Forget
+        </button>
+      </div>
+    {:else}
+      <p class="muted">No hand matches recorded.</p>
+    {/each}
+  </section>
 </div>
 
 <style>
@@ -289,6 +340,19 @@
   }
   .row .btn {
     min-height: 44px;
+  }
+  .pinrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .pinrow .titles {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
   }
   .qc {
     display: flex;
