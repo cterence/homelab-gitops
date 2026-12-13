@@ -60,3 +60,8 @@ CREATE TABLE IF NOT EXISTS mappings (
   saved_at  TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (title, artist)
 );
+
+-- Every song read runs two counts against matches and one list filter, so
+-- without these the cost of showing a pool is songs x matches.
+CREATE INDEX IF NOT EXISTS songs_list ON songs(list_id);
+CREATE INDEX IF NOT EXISTS matches_list_winner ON matches(list_id, winner);

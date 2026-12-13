@@ -23,6 +23,9 @@ var ErrConflict = errors.New("list is finished")
 // ErrInvalidWinner is returned when a match names a winner outside the pair.
 var ErrInvalidWinner = errors.New("winner is not one of the matched songs")
 
+// ErrNotConnected is returned when Jellyfin has no stored token yet.
+var ErrNotConnected = errors.New("jellyfin is not connected")
+
 type Store struct {
 	db *sql.DB
 }
@@ -451,30 +454,37 @@ func (s *Store) ReplacePool(ctx context.Context, listID int64, songs []Song) err
 	return tx.Commit()
 }
 
-// AddSong adds one song unless the Jellyfin item is already pooled.
+// AddSong adds one song unless the Jellyfin item is already pooled. The check
+// and the insert are one statement, so two taps in the same instant cannot
+// pool the same item twice.
 func (s *Store) AddSong(ctx context.Context, g *Song) (int64, error) {
-	var existing int64
-
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM songs WHERE list_id = ? AND jf_id = ?`, g.ListID, g.JfID).Scan(&existing)
-	switch {
-	case err == nil:
-		return existing, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return 0, err
-	}
-
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO songs (list_id, jf_id, jf_album_id, title, artist, album, year, art_tag,
 			track_number, disc_number, duration_ms, play_count, rating, matches)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0)`,
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1500, 0
+		 WHERE NOT EXISTS (SELECT 1 FROM songs WHERE list_id = ? AND jf_id = ?)`,
 		g.ListID, g.JfID, g.JfAlbumID, g.Title, g.Artist, g.Album, g.Year, g.ArtTag,
-		g.TrackNumber, g.DiscNumber, g.DurationMS, g.PlayCount)
+		g.TrackNumber, g.DiscNumber, g.DurationMS, g.PlayCount, g.ListID, g.JfID)
 	if err != nil {
 		return 0, err
 	}
 
-	return res.LastInsertId()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+
+	if n > 0 {
+		return res.LastInsertId()
+	}
+
+	var existing int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM songs WHERE list_id = ? AND jf_id = ?`, g.ListID, g.JfID).Scan(&existing); err != nil {
+		return 0, err
+	}
+
+	return existing, nil
 }
 
 // RematchSong points an existing pool song at another Jellyfin item. The
@@ -832,12 +842,4 @@ func (s *Store) DeleteMapping(ctx context.Context, title, artist string) error {
 		`DELETE FROM mappings WHERE title = ? AND artist = ?`, title, artist)
 
 	return err
-}
-
-func (s *Store) Mappings(ctx context.Context) (int, error) {
-	var n int
-
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM mappings`).Scan(&n)
-
-	return n, err
 }
