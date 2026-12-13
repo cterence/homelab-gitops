@@ -28,22 +28,10 @@ type TopTrack struct {
 	// Reason is set on a report row only: "duplicate" means the entry resolved
 	// to an item the pool already holds.
 	Reason string
-	// Matched is set on duplicate report rows: the pooled item's display line.
-	Matched string
-}
-
-// matchedLine builds a duplicate report row's display line, mirroring the
-// UI's meta() join of non-empty parts.
-func matchedLine(s Song) string {
-	parts := make([]string, 0, 3)
-
-	for _, p := range []string{s.Title, s.Artist, s.Album} {
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
-
-	return strings.Join(parts, " · ")
+	// The Matched fields are set on duplicate report rows: the pooled item.
+	MatchedTitle  string
+	MatchedArtist string
+	MatchedAlbum  string
 }
 
 func httpGet(ctx context.Context, hc *http.Client, u string, header map[string]string) ([]byte, int, error) {

@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Pause, Play, Search, SkipBack, SkipForward, X } from '@lucide/svelte'
+  import { ArrowRight, Pause, Play, Search, SkipBack, SkipForward, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { meta, statusLabel, trackLabel } from './labels.js'
   import { needsSeek } from './playback.js'
@@ -597,13 +597,16 @@
           <p class="muted">Jellyfin search found nothing for these entries. Find picks a song by hand. Dismiss leaves the entry out of the pool.</p>
           {#each missed as u (u.id)}
             <div class="umrow">
-              <span class="titles">
-                <span>{u.title || 'Untitled'}</span>
-                <span class="muted">{meta(u.artist, u.album)}</span>
-              </span>
-              <span class="row">
+              <div class="pin">
+                <span class="pinlabel">Chart</span>
+                <span class="titles">
+                  <span>{u.title || 'Untitled'}</span>
+                  <span class="muted">{meta(u.artist, u.album)}</span>
+                </span>
+              </div>
+              <span class="row actions">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
-                <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
+                <button class="btn danger iconbtn" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
               </span>
             </div>
           {/each}
@@ -619,14 +622,28 @@
           <p class="muted">Each entry resolved to the pooled song shown on its row. Pick another recording when the chart means a different one.</p>
           {#each duped as u (u.id)}
             <div class="umrow">
-              <span class="titles">
-                <span>{u.title || 'Untitled'}</span>
-                <span class="muted">{meta(u.artist, u.album)}</span>
-                {#if u.matched}<span class="muted">matched to {u.matched}</span>{/if}
-              </span>
-              <span class="row">
+              <div class="pin">
+                <span class="pinlabel">Chart</span>
+                <span class="titles">
+                  <span>{u.title || 'Untitled'}</span>
+                  <span class="muted">{meta(u.artist, u.album)}</span>
+                </span>
+              </div>
+              <span class="arrow" aria-hidden="true"><ArrowRight size={16} /></span>
+              <div class="pin">
+                <span class="pinlabel">In Jellyfin</span>
+                {#if u.matched_title}
+                  <span class="titles">
+                    <span>{u.matched_title}</span>
+                    <span class="muted">{meta(u.matched_artist, u.matched_album)}</span>
+                  </span>
+                {:else}
+                  <span class="muted">Item unavailable</span>
+                {/if}
+              </div>
+              <span class="row actions">
                 <button class="btn" on:click={() => openFindUnmatched(u)}>Pick another</button>
-                <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
+                <button class="btn danger iconbtn" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}><X size={16} /></button>
               </span>
             </div>
           {/each}
@@ -1000,9 +1017,36 @@
   .umrow {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 12px;
     padding: 6px 0;
+  }
+  /* report rows wrap their text: an ellipsed album cannot tell recordings apart */
+  .umrow .titles span {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+  .umrow .pin {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pinlabel {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .arrow {
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .actions {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .actions .btn {
+    min-height: 44px;
   }
   .overlay {
     position: fixed;
