@@ -388,9 +388,10 @@
         activeDeck = next
         left = decks[next].left
         right = decks[next].right
-        playing = null
-        pausedNow = true
         swapping = false
+        // the restored match plays a random side, like any other handoff
+        pausedNow = false
+        playSide(Math.random() < 0.5 ? 'left' : 'right')
         prefetch(left)
         prefetch(right)
       } else {
