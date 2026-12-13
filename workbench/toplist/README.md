@@ -12,6 +12,12 @@ top N has stopped changing.
 - **Koito** (default), **Last.fm** or Jellyfin play counts — supply the
   "most listened" chart each list pools from.
 
+Jellyfin login uses Quick Connect: the app shows a code, you approve it in a
+Jellyfin client you are already signed in to, and the app stores only the
+resulting token. Password login stays as a fallback for servers with Quick
+Connect disabled. Koito and Last.fm have no OAuth, so their API keys are pasted
+in Settings — they are scoped read tokens, not passwords.
+
 ## Configuration
 
 Flags (env override in parentheses):
@@ -41,7 +47,9 @@ cookie set by `POST /api/login`.
 | GET | `/health` | probe (no auth) |
 | GET/POST | `/api/settings` | read stats-source config / save keys |
 | DELETE | `/api/settings/{key}` | clear `jellyfin`, `koito` or `lastfm` |
-| POST | `/api/jellyfin/login` | `{url, username, password}` → stores Jellyfin token |
+| POST | `/api/jellyfin/quickconnect` | `{url}` → `{code, secret}` device-code login |
+| POST | `/api/jellyfin/quickconnect/connect` | `{url, secret}` → 202 until the code is approved, then stores the token |
+| POST | `/api/jellyfin/login` | `{url, username, password}` → stores Jellyfin token (fallback when Quick Connect is off) |
 | GET | `/api/jellyfin/search?q=` | Jellyfin audio search |
 | GET | `/api/lists` | all lists with status and match counts |
 | POST | `/api/lists` | `{name, source: koito\|lastfm\|jellyfin, top_n, pool_size}` |

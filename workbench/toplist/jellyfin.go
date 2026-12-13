@@ -127,6 +127,99 @@ func (j *jfClient) login(ctx context.Context, base, username, password string) (
 	return out.AccessToken, out.User.ID, out.User.Name, nil
 }
 
+// quickConnectStart opens a device-code login: Jellyfin returns a code the
+// user approves in a client already signed in, plus the secret that names it.
+func (j *jfClient) quickConnectStart(ctx context.Context) (code, secret string, err error) {
+	var out struct {
+		Code   string `json:"Code"`
+		Secret string `json:"Secret"`
+	}
+
+	if err := j.post(ctx, "/QuickConnect/Initiate", nil, &out); err != nil {
+		return "", "", err
+	}
+
+	if out.Code == "" || out.Secret == "" {
+		return "", "", errors.New("jellyfin returned no quick connect code; the server may have it disabled")
+	}
+
+	return out.Code, out.Secret, nil
+}
+
+// quickConnectApproved reports whether the user entered the code yet.
+func (j *jfClient) quickConnectApproved(ctx context.Context, secret string) (bool, error) {
+	var out struct {
+		Authenticated bool `json:"Authenticated"`
+	}
+
+	if err := j.get(ctx, "/QuickConnect/Connect", url.Values{"secret": {secret}}, &out); err != nil {
+		return false, err
+	}
+
+	return out.Authenticated, nil
+}
+
+// quickConnectLogin trades an approved secret for an access token.
+func (j *jfClient) quickConnectLogin(ctx context.Context, secret string) (token, userID, userName string, err error) {
+	var out struct {
+		AccessToken string `json:"AccessToken"`
+		User        struct {
+			ID   string `json:"Id"`
+			Name string `json:"Name"`
+		} `json:"User"`
+	}
+
+	if err := j.post(ctx, "/Users/AuthenticateWithQuickConnect", map[string]string{"Secret": secret}, &out); err != nil {
+		return "", "", "", err
+	}
+
+	if out.AccessToken == "" {
+		return "", "", "", errors.New("jellyfin returned no token")
+	}
+
+	return out.AccessToken, out.User.ID, out.User.Name, nil
+}
+
+// post sends a JSON body, or none when in is nil, and decodes the reply.
+func (j *jfClient) post(ctx context.Context, path string, in, out any) error {
+	var body io.Reader
+
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+
+		body = bytes.NewReader(raw)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, j.base+path, body)
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "MediaBrowser "+jfAuthHeaderBody)
+	req.Header.Set("X-Emby-Authorization", jfAuthHeaderBody)
+
+	resp, err := j.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("jellyfin %s: %s", path, resp.Status)
+	}
+
+	return json.Unmarshal(raw, out)
+}
+
 func (j *jfClient) get(ctx context.Context, path string, q url.Values, out any) error {
 	u := j.base + path
 	if q != nil {

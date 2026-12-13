@@ -9,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -813,5 +814,73 @@ func TestAPIPoolFill(t *testing.T) {
 	code, body = do(t, c, "GET", ts.URL+"/api/lists/1/unmatched", "")
 	if code != 200 || strings.Count(body, `"title":`) != 3 {
 		t.Fatalf("unmatched should list the three gaps only: %d %s", code, body)
+	}
+}
+
+func TestAPIQuickConnect(t *testing.T) {
+	var approved atomic.Bool
+
+	approved.Store(false)
+
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			t.Errorf("%s needs the client auth header", r.URL.Path)
+		}
+
+		switch r.URL.Path {
+		case "/QuickConnect/Initiate":
+			_, _ = io.WriteString(w, `{"Code":"123456","Secret":"sec"}`)
+		case "/QuickConnect/Connect":
+			if r.URL.Query().Get("secret") != "sec" {
+				t.Errorf("poll secret: %q", r.URL.Query().Get("secret"))
+			}
+
+			_, _ = fmt.Fprintf(w, `{"Authenticated":%t}`, approved.Load())
+		case "/Users/AuthenticateWithQuickConnect":
+			var body struct{ Secret string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Secret != "sec" {
+				t.Errorf("exchange body: %+v %v", body, err)
+			}
+
+			_, _ = io.WriteString(w, `{"AccessToken":"tk","User":{"Id":"u1","Name":"me"}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	_, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect", `{"url":"`+jf.URL+`/"}`)
+	if code != 200 || !strings.Contains(body, `"code":"123456"`) || !strings.Contains(body, `"secret":"sec"`) {
+		t.Fatalf("initiate: %d %s", code, body)
+	}
+
+	poll := `{"url":"` + jf.URL + `","secret":"sec"}`
+
+	code, body = do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect/connect", poll)
+	if code != http.StatusAccepted || !strings.Contains(body, `"approved":false`) {
+		t.Fatalf("unapproved poll should stay pending: %d %s", code, body)
+	}
+
+	approved.Store(true)
+
+	code, body = do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect/connect", poll)
+	if code != 200 || !strings.Contains(body, `"user":"me"`) {
+		t.Fatalf("approved poll should log in: %d %s", code, body)
+	}
+
+	code, body = do(t, c, "GET", ts.URL+"/api/settings", "")
+	if code != 200 || !strings.Contains(body, `"url":"`+jf.URL+`"`) || !strings.Contains(body, `"user":"me"`) {
+		t.Fatalf("login should be stored: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/jellyfin/quickconnect", `{"url":""}`); code != 400 {
+		t.Fatalf("missing url: got %d %s, want 400", code, body)
 	}
 }

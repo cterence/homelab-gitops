@@ -51,6 +51,8 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("POST /settings", s.handleSaveSettings)
 	api.HandleFunc("DELETE /settings/{key}", s.handleDeleteSettings)
 	api.HandleFunc("POST /jellyfin/login", s.handleJellyfinLogin)
+	api.HandleFunc("POST /jellyfin/quickconnect", s.handleQuickConnectStart)
+	api.HandleFunc("POST /jellyfin/quickconnect/connect", s.handleQuickConnectPoll)
 	api.HandleFunc("GET /jellyfin/search", s.handleJellyfinSearch)
 	api.HandleFunc("GET /lists", s.handleGetLists)
 	api.HandleFunc("POST /lists", s.handleCreateList)
@@ -373,19 +375,97 @@ func (s *server) handleJellyfinLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
-	for k, v := range map[string]string{
-		"jellyfin_url": body.URL, "jellyfin_token": token,
-		"jellyfin_user_id": userID, "jellyfin_user_name": userName,
-	} {
-		if err := s.store.SetSetting(ctx, k, v); err != nil {
-			writeError(w, http.StatusInternalServerError, "saving jellyfin settings")
+	if err := s.saveJellyfin(r.Context(), body.URL, token, userID, userName); err != nil {
+		writeError(w, http.StatusInternalServerError, "saving jellyfin settings")
 
-			return
-		}
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"user": userName})
+}
+
+// saveJellyfin stores what a login produced: the token and who it belongs to.
+// The password is never kept.
+func (s *server) saveJellyfin(ctx context.Context, url, token, userID, userName string) error {
+	for k, v := range map[string]string{
+		"jellyfin_url": url, "jellyfin_token": token,
+		"jellyfin_user_id": userID, "jellyfin_user_name": userName,
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// handleQuickConnectStart returns the code the user types into Jellyfin, so
+// the password never reaches this server.
+func (s *server) handleQuickConnectStart(w http.ResponseWriter, r *http.Request) {
+	var body struct{ URL string }
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	body.URL = strings.TrimSuffix(body.URL, "/")
+	if body.URL == "" {
+		writeError(w, http.StatusBadRequest, "server url is required")
+
+		return
+	}
+
+	code, secret, err := (&jfClient{base: body.URL, hc: s.hc}).quickConnectStart(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"code": code, "secret": secret})
+}
+
+// handleQuickConnectPoll answers 202 until the code is approved, then logs in.
+func (s *server) handleQuickConnectPoll(w http.ResponseWriter, r *http.Request) {
+	var body struct{ URL, Secret string }
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request")
+
+		return
+	}
+
+	body.URL = strings.TrimSuffix(body.URL, "/")
+
+	jf := &jfClient{base: body.URL, hc: s.hc}
+
+	approved, err := jf.quickConnectApproved(r.Context(), body.Secret)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	if !approved {
+		writeJSON(w, http.StatusAccepted, map[string]any{"approved": false})
+
+		return
+	}
+
+	token, userID, userName, err := jf.quickConnectLogin(r.Context(), body.Secret)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	if err := s.saveJellyfin(r.Context(), body.URL, token, userID, userName); err != nil {
+		writeError(w, http.StatusInternalServerError, "saving jellyfin settings")
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"approved": true, "user": userName})
 }
 
 func (s *server) handleJellyfinSearch(w http.ResponseWriter, r *http.Request) {
