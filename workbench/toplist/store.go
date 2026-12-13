@@ -72,7 +72,9 @@ type Unmatched struct {
 	Artist string
 }
 
-// SetUnmatched replaces the stored unmatched-tracks report for a list.
+// SetUnmatched replaces the stored unmatched-tracks report for a list. A track
+// the chart lists twice is stored once: the payload carries nothing that would
+// tell the two rows apart, so a second row is only an unusable choice.
 func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrack) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -84,7 +86,16 @@ func (s *Store) SetUnmatched(ctx context.Context, listID int64, tracks []TopTrac
 		return err
 	}
 
+	seen := make(map[TopTrack]bool, len(tracks))
+
 	for _, t := range tracks {
+		t.Plays = 0 // the same track at a different play count is still one row
+		if seen[t] {
+			continue
+		}
+
+		seen[t] = true
+
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO unmatched (list_id, title, artist) VALUES (?, ?, ?)`,
 			listID, t.Title, t.Artist); err != nil {
@@ -117,12 +128,25 @@ func (s *Store) UnmatchedFor(ctx context.Context, listID int64) ([]Unmatched, er
 	return out, rows.Err()
 }
 
-func (s *Store) DismissUnmatched(ctx context.Context, listID int64, title, artist string) error {
-	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM unmatched WHERE list_id = ? AND title = ? AND artist = ?`,
-		listID, title, artist)
+// DismissUnmatched drops one unmatched row by id. Matching on a title would
+// take every row that shares it.
+func (s *Store) DismissUnmatched(ctx context.Context, listID, id int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM unmatched WHERE id = ? AND list_id = ?`, id, listID)
+	if err != nil {
+		return err
+	}
 
-	return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 func openStore(path string) (*Store, error) {

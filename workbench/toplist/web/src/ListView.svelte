@@ -99,13 +99,9 @@
     busy = false
   }
 
-  async function dismissUnmatched(i) {
-    const u = unmatched[i]
+  async function dismissUnmatched(u) {
     try {
-      await api(
-        `/api/lists/${list.id}/unmatched?title=${encodeURIComponent(u.title)}&artist=${encodeURIComponent(u.artist)}`,
-        { method: 'DELETE' },
-      )
+      await api(`/api/lists/${list.id}/unmatched/${u.id}`, { method: 'DELETE' })
       await refresh()
     } catch (e) {
       fail(e)
@@ -115,7 +111,7 @@
   // hand-matching: a dialog with its own search, so the query can be fixed.
   // it serves an unmatched chart entry and a pooled song that points at the
   // wrong Jellyfin item (renamed, rescanned, or only just added).
-  let findTarget = null // { unmatchedIdx } | { song }
+  let findTarget = null // { unmatched } | { song }
   let findQuery = ''
   let findResults = []
   let findBusy = false
@@ -135,8 +131,8 @@
     runFind()
   }
 
-  function openFindUnmatched(i) {
-    openFind({ unmatchedIdx: i, ...unmatched[i] })
+  function openFindUnmatched(u) {
+    openFind({ unmatched: u, ...u })
   }
 
   function openFindSong(s) {
@@ -189,7 +185,7 @@
         await refresh()
       } else {
         await api(`/api/lists/${list.id}/songs`, { method: 'POST', body: { jf_id: jfID } })
-        await dismissUnmatched(t.unmatchedIdx)
+        await dismissUnmatched(t.unmatched)
       }
       closeFind()
     } catch (e) {
@@ -493,15 +489,15 @@
       {#if list.status === 'pooling' && unmatched.length}
         <details class="umblock">
           <summary>{unmatched.length} unmatched from the last pull</summary>
-          {#each unmatched as u, i}
+          {#each unmatched as u (u.id)}
             <div class="umrow">
               <span class="titles">
                 <span>{u.title}</span>
                 <span class="muted">{u.artist}</span>
               </span>
               <span class="row">
-                <button class="btn" on:click={() => openFindUnmatched(i)}>Find</button>
-                <button class="btn danger" on:click={() => dismissUnmatched(i)} aria-label={`Dismiss ${u.title}`}>✕</button>
+                <button class="btn" on:click={() => openFindUnmatched(u)}>Find</button>
+                <button class="btn danger" on:click={() => dismissUnmatched(u)} aria-label={`Dismiss ${u.title}`}>✕</button>
               </span>
             </div>
           {/each}
@@ -668,7 +664,7 @@
               class="btn danger"
               type="button"
               on:click={() => {
-                dismissUnmatched(findTarget.unmatchedIdx)
+                dismissUnmatched(findTarget.unmatched)
                 closeFind()
               }}
             >

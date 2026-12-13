@@ -58,7 +58,7 @@ func (s *server) routes() *http.ServeMux {
 	api.HandleFunc("PUT /lists/{id}/songs/{sid}", s.handleRematchSong)
 	api.HandleFunc("POST /lists/{id}/pool", s.handleBuildPool)
 	api.HandleFunc("GET /lists/{id}/unmatched", s.handleUnmatched)
-	api.HandleFunc("DELETE /lists/{id}/unmatched", s.handleDismissUnmatched)
+	api.HandleFunc("DELETE /lists/{id}/unmatched/{uid}", s.handleDismissUnmatched)
 	api.HandleFunc("GET /lists/{id}/match", s.handleNextMatch)
 	api.HandleFunc("POST /lists/{id}/match", s.handleRecordMatch)
 	api.HandleFunc("POST /lists/{id}/undo", s.handleUndo)
@@ -851,7 +851,7 @@ func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, len(rows))
 	for i, u := range rows {
-		out[i] = map[string]any{"title": u.Title, "artist": u.Artist}
+		out[i] = map[string]any{"id": u.ID, "title": u.Title, "artist": u.Artist}
 	}
 
 	writeJSON(w, http.StatusOK, out)
@@ -865,16 +865,20 @@ func (s *server) handleDismissUnmatched(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	title := r.URL.Query().Get("title")
-	artist := r.URL.Query().Get("artist")
-
-	if title == "" {
-		writeError(w, http.StatusBadRequest, "title is required")
+	uid, err := pathID(r, "uid")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad unmatched id")
 
 		return
 	}
 
-	if err := s.store.DismissUnmatched(r.Context(), id, title, artist); err != nil {
+	if err := s.store.DismissUnmatched(r.Context(), id, uid); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "unmatched track not found")
+
+			return
+		}
+
 		writeError(w, http.StatusInternalServerError, "dismissing unmatched")
 
 		return
