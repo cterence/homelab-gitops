@@ -100,15 +100,7 @@
       hooks =
         pkgs:
         {
-          # Secret detection, replacing the previous .pre-commit-config.yaml.
-          # Absolute store path so the hook also works outside the dev shell.
-          gitleaks = {
-            enable = true;
-            entry = "${pkgs.gitleaks}/bin/gitleaks protect --staged --redact --verbose";
-            pass_filenames = false;
-            extraPackages = [ pkgs.gitleaks ];
-          };
-
+          gitleaks.enable = true;
           gofmt = {
             enable = true;
             files = "^workbench/.*\\.go$";
@@ -149,16 +141,17 @@
         {
           default = pkgs.mkShell {
             inherit (self.checks.${pkgs.stdenv.hostPlatform.system}.pre-commit-check) shellHook;
-            packages = with pkgs; [
-              gitleaks
-              go
-              gotools
-              golangci-lint
-              hugo
-              uv
-              vault
-            ]
-            ++ self.checks.${pkgs.stdenv.hostPlatform.system}.pre-commit-check.enabledPackages;
+            packages =
+              with pkgs;
+              [
+                gitleaks
+                go
+                gotools
+                golangci-lint
+                hugo
+                nodejs-slim_latest
+              ]
+              ++ self.checks.${pkgs.stdenv.hostPlatform.system}.pre-commit-check.enabledPackages;
           };
         }
         // (
