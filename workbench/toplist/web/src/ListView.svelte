@@ -495,8 +495,8 @@
     <p class="muted facts">
       <span class="badge {list.status}">{statusLabel(list.status)}</span>
       <span>{list.source}</span>
-      <span>{songs.length} songs</span>
-      <span>{list.matches} matches</span>
+      <span><b>{songs.length}</b> songs</span>
+      <span><b>{list.matches}</b> matches</span>
     </p>
   </header>
 

@@ -156,11 +156,11 @@
             </span>
             <span class="muted facts">
               <span>{l.source}</span>
-              <span>top {l.top_n}</span>
-              <span>{l.songs} songs</span>
-              <span>{l.matches} matches</span>
+              <span>top <b>{l.top_n}</b></span>
+              <span><b>{l.songs}</b> songs</span>
+              <span><b>{l.matches}</b> matches</span>
               {#if l.status === 'active'}
-                <span>stable {l.stable_streak}/{l.stable_limit}</span>
+                <span><b>{l.stable_streak}/{l.stable_limit}</b> stable</span>
               {/if}
             </span>
           </button>
