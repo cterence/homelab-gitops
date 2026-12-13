@@ -50,6 +50,8 @@ func (s *server) routes() *http.ServeMux {
 
 	api.HandleFunc("GET /me", s.handleMe)
 	api.HandleFunc("GET /settings", s.handleGetSettings)
+	api.HandleFunc("GET /mappings", s.handleMappings)
+	api.HandleFunc("DELETE /mappings", s.handleDeleteMapping)
 	api.HandleFunc("POST /settings", s.handleSaveSettings)
 	api.HandleFunc("DELETE /settings/{key}", s.handleDeleteSettings)
 	api.HandleFunc("POST /jellyfin/login", s.handleJellyfinLogin)
@@ -966,8 +968,7 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 		if seen[m.song.JfID] {
 			duplicate++
 
-			// report it anyway: the pool is one short, and a hand match is the
-			// only way to say which item that entry actually means
+			// reported, not dropped: the chart may mean another recording of it
 			if m.from != nil {
 				dup := *m.from
 				dup.Reason = "duplicate"
@@ -995,8 +996,6 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// the unmatched report persists with the pool until the next pull
-	s.nameMissedAlbums(r.Context(), l.Source, missed)
-
 	if err := s.store.SetUnmatched(r.Context(), id, missed); err != nil {
 		writeError(w, http.StatusInternalServerError, "saving unmatched report")
 
@@ -1023,56 +1022,28 @@ func (s *server) pinnedItem(ctx context.Context, jf *jfClient, t TopTrack) (*jfI
 	item, err := jf.item(ctx, jfID)
 	if errors.Is(err, ErrNotFound) {
 		// the user replaced or removed the item: the pin would keep missing
-		if err := s.store.DeleteMapping(ctx, t.Title, t.Artist); err != nil {
+		if err := s.store.DeleteMapping(ctx, t.Title, t.Artist); err != nil && !errors.Is(err, ErrNotFound) {
 			return nil, err
 		}
 
 		return nil, nil
 	}
 
-	return item, err
-}
-
-// nameMissedAlbums fills in the album of the chart entries that missed. Only
-// the misses need it: the album is the one thing that tells two rows with the
-// same title and artist apart, and the chart carries just an album id.
-func (s *server) nameMissedAlbums(ctx context.Context, source string, missed []TopTrack) {
-	if source != "koito" {
-		return
-	}
-
-	m, err := s.store.Settings(ctx)
 	if err != nil {
-		return
+		return nil, err
 	}
 
-	base, key := configureURL(s.koitoURL, m["koito_url"]), m["koito_key"]
-	if base == "" || key == "" {
-		return
-	}
-
-	grp, gctx := errgroup.WithContext(ctx)
-	grp.SetLimit(poolWorkers)
-
-	for i := range missed {
-		if missed[i].Album != "" || missed[i].AlbumID == 0 {
-			continue
+	// a pin is keyed on chart text, which other entries can share; it only
+	// counts while the item still looks like a match for this entry
+	if matchScore(*item, t) < 3 {
+		if err := s.store.DeleteMapping(ctx, t.Title, t.Artist); err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
 		}
 
-		grp.Go(func() error {
-			title, err := koitoAlbumTitle(gctx, s.hc, base, key, missed[i].AlbumID)
-			if err != nil {
-				// a nameless row still beats a failed pull
-				return nil //nolint:nilerr
-			}
-
-			missed[i].Album = title
-
-			return nil
-		})
+		return nil, nil
 	}
 
-	_ = grp.Wait()
+	return item, nil
 }
 
 func (s *server) handleUnmatched(w http.ResponseWriter, r *http.Request) {
@@ -1467,4 +1438,76 @@ func passthrough(w http.ResponseWriter, r *http.Request, u, token string) {
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		slog.Error("copying media", "err", err)
 	}
+}
+
+// handleMappings lists the pins: chart text to Jellyfin item, the hand matches
+// every pull replays first. Each pin's target is resolved so the settings
+// screen can show what the match actually points at.
+func (s *server) handleMappings(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.store.Mappings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reading pins")
+
+		return
+	}
+
+	if jf, err := s.jellyfin(r.Context()); err == nil {
+		grp := errgroup.Group{}
+		grp.SetLimit(4)
+
+		for i := range rows {
+			grp.Go(func() error {
+				item, err := jf.item(r.Context(), rows[i].JfID)
+				if err != nil {
+					// a stale or unreachable target lists with no name; the
+					// next pull forgets pins that no longer resolve
+					return nil
+				}
+
+				rows[i].MatchedTitle = item.Name
+				rows[i].MatchedArtist = item.artist()
+				rows[i].MatchedAlbum = item.Album
+
+				return nil
+			})
+		}
+
+		_ = grp.Wait()
+	}
+
+	out := make([]map[string]any, len(rows))
+	for i, m := range rows {
+		out[i] = map[string]any{
+			"title": m.Title, "artist": m.Artist, "jf_id": m.JfID,
+			"matched_title": m.MatchedTitle, "matched_artist": m.MatchedArtist,
+			"matched_album": m.MatchedAlbum,
+		}
+	}
+
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) handleDeleteMapping(w http.ResponseWriter, r *http.Request) {
+	title := r.URL.Query().Get("title")
+	artist := r.URL.Query().Get("artist")
+
+	if title == "" {
+		writeError(w, http.StatusBadRequest, "title is required")
+
+		return
+	}
+
+	if err := s.store.DeleteMapping(r.Context(), title, artist); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "no such pin")
+
+			return
+		}
+
+		writeError(w, http.StatusInternalServerError, "deleting pin")
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }

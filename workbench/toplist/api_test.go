@@ -949,9 +949,9 @@ func TestAPIPoolUsesPinnedMatch(t *testing.T) {
 			}
 
 			_, _ = io.WriteString(w, `{"Items":[{"Id":"found","Name":"Found Song","Artists":["DJ"],"RunTimeTicks":20000000}]}`)
-		// a pin resolves an item search cannot see
+		// a pin resolves an item search cannot see, named as its chart entry
 		case "/Users/u/Items/pinned":
-			_, _ = io.WriteString(w, `{"Id":"pinned","Name":"Pinned Song","Artists":["DJ"],"RunTimeTicks":20000000}`)
+			_, _ = io.WriteString(w, `{"Id":"pinned","Name":"Pinned Chart","Artists":["DJ"],"RunTimeTicks":20000000}`)
 		case "/Users/u/Items/gone":
 			http.NotFound(w, r)
 		default:
@@ -1522,5 +1522,191 @@ func TestImageWidth(t *testing.T) {
 				t.Fatalf("imageWidth(%s) = %d, want %d", tt.url, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAPIStalePinIsRejected(t *testing.T) {
+	// the pin's key is chart text, which another entry can share, so the item
+	// it names must still look like a match before it is used
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Items":
+			// the pin must not stop the search from finding the right item
+			if r.URL.Query().Get("SearchTerm") == "Other Song" {
+				_, _ = io.WriteString(w, `{"Items":[{"Id":"other","Name":"Other Song","Artists":["Someone"],"Album":"Other","RunTimeTicks":20000000}]}`)
+
+				return
+			}
+
+			_, _ = io.WriteString(w, `{"Items":[{"Id":"right","Name":"Six Pianos","Artists":["Steve Reich"],"Album":"Drumming","RunTimeTicks":20000000}]}`)
+		case "/Users/u/Items/pinned":
+			// the pinned item is another recording entirely
+			_, _ = io.WriteString(w, `{"Id":"pinned","Name":"Six Pianos","Artists":["Carsten Cording"],"Album":"Six Pianos","RunTimeTicks":20000000}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	koito := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[
+			{"item":{"title":"Other Song","artists":[{"name":"Someone"}],"listen_count":6}},
+			{"item":{"title":"Six Pianos","artists":[{"name":"Steve Reich"}],"listen_count":5}}
+		],"has_next_page":false}`)
+	}))
+	t.Cleanup(koito.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+		"koito_url": koito.URL, "koito_key": "k",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.store.SetMapping(ctx, "Six Pianos", "Steve Reich", "pinned"); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists",
+		`{"name":"Pin","source":"koito","top_n":2,"pool_size":4}`); code != 201 {
+		t.Fatalf("create list: %d %s", code, body)
+	}
+
+	if code, body := do(t, c, "POST", ts.URL+"/api/lists/1/pool", ""); code != 200 {
+		t.Fatalf("pull: %d %s", code, body)
+	}
+
+	// the pull must have matched the chart entry, not replayed the stale pin
+	songs, err := s.store.Songs(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids := map[string]bool{}
+	for _, g := range songs {
+		ids[g.JfID] = true
+	}
+
+	if !ids["right"] || ids["pinned"] {
+		t.Fatalf("a stale pin must not decide the match: %v", ids)
+	}
+
+	if _, err := s.store.Mapping(ctx, "Six Pianos", "Steve Reich"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a pin that matches nothing should be dropped, got %v", err)
+	}
+}
+
+func TestAPIMappings(t *testing.T) {
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	if err := s.store.SetMapping(ctx, "Six Pianos", "Steve Reich", "x"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/mappings", "")
+	if code != 200 || !strings.Contains(body, `"title":"Six Pianos"`) || !strings.Contains(body, `"jf_id":"x"`) {
+		t.Fatalf("settings should list pins: %d %s", code, body)
+	}
+
+	if code, _ := do(t, c, "DELETE",
+		ts.URL+"/api/mappings?title=Six+Pianos&artist=Steve+Reich", ""); code != 204 {
+		t.Fatal("forget a pin")
+	}
+
+	if code, _ := do(t, c, "DELETE", ts.URL+"/api/mappings?title=Six+Pianos", ""); code != 404 {
+		t.Fatal("forgetting an absent pin should 404")
+	}
+
+	if code, body := do(t, c, "GET", ts.URL+"/api/mappings", ""); code != 200 || strings.TrimSpace(body) != "[]" {
+		t.Fatalf("the pin should be gone: %d %s", code, body)
+	}
+}
+
+func TestAPIMappingsShowTarget(t *testing.T) {
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/u/Items/it1":
+			_, _ = io.WriteString(w,
+				`{"Id":"it1","Name":"What Does Your Soul Look Like, Pt. 4","Artists":["DJ Shadow"],`+
+					`"Album":"Endtroducing.....","RunTimeTicks":20000000}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(jf.Close)
+
+	s, ts := newTestServer(t)
+	c := clientWithJar(t)
+
+	if code, _ := do(t, c, "POST", ts.URL+"/api/login", `{"token":"tok"}`); code != 204 {
+		t.Fatal("login")
+	}
+
+	ctx := context.Background()
+
+	for k, v := range map[string]string{
+		"jellyfin_url": jf.URL, "jellyfin_token": "t", "jellyfin_user_id": "u",
+	} {
+		if err := s.store.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.store.SetMapping(ctx, "Soul Pt 4", "DJ Shadow", "it1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.store.SetMapping(ctx, "Gone", "SW.", "nope"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := do(t, c, "GET", ts.URL+"/api/mappings", "")
+	if code != 200 {
+		t.Fatalf("list pins: %d %s", code, body)
+	}
+
+	var pins []map[string]any
+	if err := json.Unmarshal([]byte(body), &pins); err != nil {
+		t.Fatalf("decode pins: %v", err)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, p := range pins {
+		byID[p["jf_id"].(string)] = p
+	}
+
+	if got := byID["it1"]["matched_title"]; got != "What Does Your Soul Look Like, Pt. 4" {
+		t.Fatalf("pin should name its target: %v in %s", got, body)
+	}
+
+	if got := byID["it1"]["matched_artist"]; got != "DJ Shadow" {
+		t.Fatalf("pin should name the target artist: %v in %s", got, body)
+	}
+
+	if got := byID["it1"]["matched_album"]; got != "Endtroducing....." {
+		t.Fatalf("pin should name the target album: %v in %s", got, body)
+	}
+
+	// a pin whose item is gone is still listed, target just left empty
+	if p, ok := byID["nope"]; !ok || p["matched_title"] != "" {
+		t.Fatalf("stale pin should be listed with an empty target: %s", body)
 	}
 }

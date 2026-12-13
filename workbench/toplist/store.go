@@ -837,9 +837,54 @@ func (s *Store) SetMapping(ctx context.Context, title, artist, jfID string) erro
 }
 
 // DeleteMapping drops a pin whose Jellyfin item no longer resolves.
+// DeleteMapping drops a pin; ErrNotFound when there was none.
 func (s *Store) DeleteMapping(ctx context.Context, title, artist string) error {
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM mappings WHERE title = ? AND artist = ?`, title, artist)
+	if err != nil {
+		return err
+	}
 
-	return err
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+// MappingRow is one pin, for the settings screen that manages them.
+type MappingRow struct {
+	Title  string
+	Artist string
+	JfID   string
+
+	MatchedTitle  string
+	MatchedArtist string
+	MatchedAlbum  string
+}
+
+func (s *Store) Mappings(ctx context.Context) ([]MappingRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT title, artist, jf_id FROM mappings ORDER BY saved_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []MappingRow
+
+	for rows.Next() {
+		var m MappingRow
+		if err := rows.Scan(&m.Title, &m.Artist, &m.JfID); err != nil {
+			return nil, err
+		}
+
+		out = append(out, m)
+	}
+
+	return out, rows.Err()
 }

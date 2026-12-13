@@ -11,6 +11,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // TopTrack is one entry of a most-played chart from any source. Album is only
@@ -100,7 +103,55 @@ func topKoito(ctx context.Context, hc *http.Client, base, apiKey string, limit i
 		}
 	}
 
-	return out[:min(len(out), limit)], nil
+	out = out[:min(len(out), limit)]
+	// the album has to be known before matching, not just for the report: two
+	// recordings of one song differ only in it
+	nameAlbums(ctx, hc, base, apiKey, out)
+
+	return out, nil
+}
+
+// nameAlbums turns the chart's album ids into names, one lookup per distinct
+// album, so a chart of 100 tracks costs a handful of requests.
+func nameAlbums(ctx context.Context, hc *http.Client, base, apiKey string, tracks []TopTrack) {
+	ids := make(map[int]bool)
+
+	for _, t := range tracks {
+		if t.AlbumID != 0 {
+			ids[t.AlbumID] = true
+		}
+	}
+
+	var mu sync.Mutex
+
+	names := make(map[int]string, len(ids))
+
+	grp, gctx := errgroup.WithContext(ctx)
+	grp.SetLimit(poolWorkers)
+
+	for id := range ids {
+		grp.Go(func() error {
+			title, err := koitoAlbumTitle(gctx, hc, base, apiKey, id)
+			if err != nil {
+				// an unknown album only costs the tie-break
+				return nil //nolint:nilerr
+			}
+
+			mu.Lock()
+			names[id] = title
+			mu.Unlock()
+
+			return nil
+		})
+	}
+
+	_ = grp.Wait()
+
+	for i := range tracks {
+		if tracks[i].Album == "" {
+			tracks[i].Album = names[tracks[i].AlbumID]
+		}
+	}
 }
 
 // topLastfm pulls the all-time top tracks for a user from Last.fm.
@@ -177,6 +228,23 @@ func norm(s string) string {
 	}
 
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// albumScore ranks two equally named candidates. It never decides whether a
+// match is accepted, only which of several recordings of one song is meant.
+func albumScore(item jfItem, t TopTrack) int {
+	want, have := norm(t.Album), norm(item.Album)
+
+	switch {
+	case want == "":
+		return 0
+	case want == have:
+		return 2
+	case strings.Contains(have, want) || strings.Contains(want, have):
+		return 1
+	default:
+		return 0
+	}
 }
 
 func matchScore(item jfItem, t TopTrack) int {
@@ -297,8 +365,15 @@ func matchTrack(ctx context.Context, jf *jfClient, t TopTrack) (*jfItem, error) 
 			continue
 		}
 
+		// equal scores are broken by the album: two recordings of one song have
+		// the same title and artist, and the album is what tells them apart
 		sort.SliceStable(items, func(x, y int) bool {
-			return matchScore(items[x], t) > matchScore(items[y], t)
+			sx, sy := matchScore(items[x], t), matchScore(items[y], t)
+			if sx != sy {
+				return sx > sy
+			}
+
+			return albumScore(items[x], t) > albumScore(items[y], t)
 		})
 
 		if matchScore(items[0], t) >= 3 {
