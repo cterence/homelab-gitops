@@ -164,7 +164,14 @@ a:focus-visible {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 2px 14px;
+  gap: 2px 16px;
+}
+
+/* the value pops, the unit stays quiet: the eye groups "98 songs" as one */
+.facts b {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 h1,
