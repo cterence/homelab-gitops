@@ -5,5 +5,5 @@ type: application
 version: 0.1.0
 dependencies:
   - name: garage
-    repository: git+https://git.deuxfleurs.fr/Deuxfleurs/garage@script/helm/garage?ref=main-v2
-    version: 0.10.7
+    repository: https://garagehq.deuxfleurs.fr/_helm
+    version: 0.10.8
