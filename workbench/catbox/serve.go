@@ -41,11 +41,6 @@ type stash struct {
 	store    *store
 }
 
-// legacyError marks a failure caused by a pre-migration JSON file,
-// not by the database itself: runServe must not quarantine a healthy
-// database because a legacy file was corrupt.
-type legacyError struct{ error }
-
 // isCorruptionError reports whether err indicates SQLite database
 // corruption, as opposed to a temporary storage error (disk full,
 // permission denied, I/O error). Only corruption justifies
@@ -77,11 +72,6 @@ func quarantineDB(dir string) error {
 func runServe(ctx context.Context, log *slog.Logger, dataDir string, region int64, max int64, ttl time.Duration, healthAddr string) error {
 	st0, err := openStore(dataDir)
 	if err != nil {
-		var leg legacyError
-		if errors.As(err, &leg) {
-			return err
-		}
-
 		if !isCorruptionError(err) {
 			return fmt.Errorf("opening store (not quarantining: not a corruption error): %w", err)
 		}
@@ -262,11 +252,9 @@ func ensureStashDir(ctx context.Context, dataDir string) error {
 	}
 
 	// Read-only gate first: a wrong dir must not gain a database
-	// file. A legacy stash dir still has its identity.json instead.
+	// file. Only a directory that already has one can be a stash.
 	if _, err := os.Stat(filepath.Join(dataDir, "catbox.db")); err != nil {
-		if _, lerr := os.Stat(filepath.Join(dataDir, "identity.json")); lerr != nil {
-			return refuse()
-		}
+		return refuse()
 	}
 
 	st, err := openStore(dataDir)

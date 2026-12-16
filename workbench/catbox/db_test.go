@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -224,121 +223,74 @@ func TestStoreInvites(t *testing.T) {
 	}
 }
 
-// TestOpenStoreMigrates pins the one-time legacy import: JSON files land
-// in the DB, the marker stops re-import, and the files stay in place.
-func TestOpenStoreMigrates(t *testing.T) {
-	dir := t.TempDir()
+// TestOpenStoreRemovesLegacyFiles pins the cleanup: a directory with
+// the 'migrated' marker loses its leftover JSON files on open; a
+// directory without the marker never migrated, so its files — the
+// only copy of its state — are left alone.
+func TestOpenStoreRemovesLegacyFiles(t *testing.T) {
+	writeLegacy := func(t *testing.T, dir string) {
+		t.Helper()
 
-	id := testPeerID("laptop")
-	if err := saveJSON(filepath.Join(dir, "identity.json"), id); err != nil {
-		t.Fatal(err)
-	}
+		for _, name := range []string{"identity.json", "roster.json", "invites.json", "stash-resolved.json"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 
-	members := []member{testMember("laptop", true)}
-	if err := saveJSON(filepath.Join(dir, "roster.json"), members); err != nil {
-		t.Fatal(err)
-	}
+		spoolDir := filepath.Join(dir, "spool")
+		if err := os.MkdirAll(spoolDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 
-	iv, _ := mintInvite(time.Now())
-	if err := saveJSON(filepath.Join(dir, "invites.json"), []invite{iv}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := saveJSON(filepath.Join(dir, "stash-resolved.json"), stashAddrCache{Raw: "tcraw", Resolved: "tcresolved"}); err != nil {
-		t.Fatal(err)
-	}
-
-	spoolDir := filepath.Join(dir, "spool")
-	if err := os.MkdirAll(spoolDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	meta := spoolMeta{ID: "deadbee0deadbee0", FileName: "f.txt", From: "laptop", Target: "nas", Plain: 4, Size: 100, At: 7}
-	if err := saveJSON(filepath.Join(spoolDir, meta.ID+".json"), meta); err != nil {
-		t.Fatal(err)
-	}
-
-	st := openTestStore(t, dir)
-
-	var gotID peerID
-	if err := st.loadKV("identity", &gotID); err != nil {
-		t.Fatalf("identity not imported: %v", err)
-	}
-
-	if gotID.Name != "laptop" {
-		t.Fatalf("imported identity = %+v", gotID)
-	}
-
-	gotMembers, err := st.loadMembers()
-	if err != nil || len(gotMembers) != 1 || gotMembers[0].Name != "laptop" {
-		t.Fatalf("imported members = %+v, %v", gotMembers, err)
-	}
-
-	invites, err := st.loadInvites()
-	if err != nil || len(invites) != 1 || invites[0].Code != iv.Code {
-		t.Fatalf("imported invites = %+v, %v", invites, err)
-	}
-
-	var cache stashAddrCache
-	if err := st.loadKV("stash-resolved", &cache); err != nil || cache.Resolved != "tcresolved" {
-		t.Fatalf("imported stash-resolved = %+v, %v", cache, err)
-	}
-
-	rows, err := st.depositRows()
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("imported deposits = %+v, %v", rows, err)
-	}
-
-	var imported spoolMeta
-	if err := json.Unmarshal([]byte(rows[0].meta), &imported); err != nil || imported.ID != meta.ID {
-		t.Fatalf("imported deposit = %+v, %v", imported, err)
-	}
-
-	// Legacy files stay in place: rollback reads the pre-migration state.
-	for _, name := range []string{"identity.json", "roster.json", "invites.json", "stash-resolved.json"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Fatalf("legacy %s must survive migration: %v", name, err)
+		if err := os.WriteFile(filepath.Join(spoolDir, "deadbee0deadbee0.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Non-JSON spool files (bodies, blobs, partials) must survive.
+		if err := os.WriteFile(filepath.Join(spoolDir, "b-laptop-abc-4.body"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 
-	// Reopening must not duplicate or clobber: the marker gates the import.
-	if err := st.close(); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("migrated dir loses the files", func(t *testing.T) {
+		dir := t.TempDir()
+		writeLegacy(t, dir)
 
-	if err := saveJSON(filepath.Join(dir, "roster.json"), []member{testMember("ghost", false)}); err != nil {
-		t.Fatal(err)
-	}
+		st := openTestStore(t, dir)
+		if err := st.saveKV("migrated", "1"); err != nil {
+			t.Fatal(err)
+		}
 
-	st2 := openTestStore(t, dir)
+		_ = st.close()
 
-	gotMembers, _ = st2.loadMembers()
-	if len(gotMembers) != 1 || gotMembers[0].Name != "laptop" {
-		t.Fatalf("re-import clobbered the DB: %+v", gotMembers)
-	}
-}
+		st2 := openTestStore(t, dir)
+		defer func() { _ = st2.close() }()
 
-// TestOpenStoreQuarantinesCorruptRoster: a corrupt legacy roster is moved
-// aside and the import continues, like bootRoster always did.
-func TestOpenStoreQuarantinesCorruptRoster(t *testing.T) {
-	dir := t.TempDir()
+		for _, name := range []string{"identity.json", "roster.json", "invites.json", "stash-resolved.json"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("legacy %s survived cleanup: %v", name, err)
+			}
+		}
 
-	if err := os.WriteFile(filepath.Join(dir, "roster.json"), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+		if _, err := os.Stat(filepath.Join(dir, "spool", "deadbee0deadbee0.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("legacy sidecar survived cleanup: %v", err)
+		}
 
-	st := openTestStore(t, dir)
+		if _, err := os.Stat(filepath.Join(dir, "spool", "b-laptop-abc-4.body")); err != nil {
+			t.Fatalf("body file must survive cleanup: %v", err)
+		}
+	})
 
-	members, err := st.loadMembers()
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Run("unmigrated dir keeps the files", func(t *testing.T) {
+		dir := t.TempDir()
+		writeLegacy(t, dir)
 
-	if len(members) != 0 {
-		t.Fatalf("corrupt roster must import as empty, got %+v", members)
-	}
+		st := openTestStore(t, dir)
+		defer func() { _ = st.close() }()
 
-	if _, err := os.Stat(filepath.Join(dir, "roster.json.corrupt")); err != nil {
-		t.Fatalf("corrupt roster not quarantined: %v", err)
-	}
+		for _, name := range []string{"identity.json", "roster.json", "invites.json", "stash-resolved.json"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				t.Fatalf("legacy %s removed without a marker: %v", name, err)
+			}
+		}
+	})
 }

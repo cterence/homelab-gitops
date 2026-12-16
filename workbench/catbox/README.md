@@ -63,15 +63,14 @@ mutex and the mtime-polling reload are gone: every message reads the
 shared database, and an out-of-band edit (`admin --data`, `remove
 --data`) is visible on the next message.
 
-**Transition.** The first run with this version imports the legacy
-JSON files (`identity.json`, `roster.json`, `invites.json`,
-`stash-resolved.json`, spool sidecars) into the database once, gated
-by a `migrated` marker; a corrupt legacy roster or invites file is
-quarantined (`.corrupt`) during the import, as boot always did. The
-legacy files are left in place, so rolling back to an older build
-restores the pre-migration state — anything written after the
-import lives only in the database. A later release deletes the JSON
-code paths and the files.
+**Legacy files.** JSON state support is removed. A directory migrated
+by the previous release carries a `migrated` marker; on open, its
+leftover JSON files (`identity.json`, `roster.json`, `invites.json`,
+`stash-resolved.json`, spool sidecars) are deleted — they are frozen
+copies of state that now lives in the database. A directory without
+the marker never migrated, so its files are the only copy of its
+state and are left untouched. Rolling back to a pre-SQLite build is
+no longer supported: it would start empty or read stale files.
 
 ## Commands
 

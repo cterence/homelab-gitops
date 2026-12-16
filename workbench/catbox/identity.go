@@ -213,8 +213,8 @@ func resetPeer() error {
 		return err
 	}
 
-	// The database and the pre-migration JSON files both go: a
-	// surviving legacy file would re-import on the next command.
+	// The database and any pre-migration JSON files both go: a
+	// surviving legacy identity would resurrect state on a downgrade.
 	for _, name := range []string{"catbox.db", "catbox.db-wal", "catbox.db-shm", "identity.json", "roster.json", "stash-resolved.json"} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing %s: %w", name, err)
@@ -296,43 +296,4 @@ func pickRegion(ctx context.Context) (int64, error) {
 	}
 
 	return int64(id), nil
-}
-
-// saveJSON atomically writes v as minified 0600 JSON.
-func saveJSON(path string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Errorf("marshal %s: %w", path, err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("mkdir for %s: %w", path, err)
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("temp file in %s: %w", filepath.Dir(path), err)
-	}
-
-	defer func() { _ = os.Remove(tmp.Name()) }()
-
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-
-		return fmt.Errorf("writing %s: %w", tmp.Name(), err)
-	}
-
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-
-	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
-		return err
-	}
-
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("renaming %s: %w", path, err)
-	}
-
-	return nil
 }
