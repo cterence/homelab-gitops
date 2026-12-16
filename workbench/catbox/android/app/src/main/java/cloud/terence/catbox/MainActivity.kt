@@ -275,53 +275,51 @@ fun CatboxApp(shared: Shared = Shared(emptyList())) {
         busy.value = true
         ops.lock()
         val problems = mutableListOf<String>()
-        val total = uris.size * targets.size
         var done = 0
         var canceled = false
         var direct = 0
         var deposited = 0
+        val staged = mutableListOf<File>()
 
         try {
-            for (target in targets) {
+            // Stage each URI once into its own fresh cache subdir, not
+            // once per target: a send to N peers must not copy the
+            // files N times, and two shared files must never collide.
+            for (uri in uris) {
                 if (cancelRequested.value) break
 
-                for (uri in uris) {
-                    if (cancelRequested.value) break
-
-                    done++
-                    // Label before staging: the cache copy of a big file
-                    // would otherwise sit under the bare "Working…".
-                    progress.value = "Sending $done/$total: ${displayName(context, uri)}"
-                    progressFrac.value = null // staging: no percent yet
-                    val tmp = withContext(Dispatchers.IO) {
-                        val input = context.contentResolver.openInputStream(uri)
-                        if (input == null) {
-                            null // the provider vanished: a deleted or unmounted file
-                        } else {
-                            val f = File(context.cacheDir, displayName(context, uri))
-                            input.use { src -> f.outputStream().use { src.copyTo(it) } }
-                            f
-                        }
-                    }
-                    if (tmp == null) {
-                        problems += "Send to $target failed: ${displayName(context, uri)} is unreadable"
-                        continue
-                    }
-                    var landed: Boolean? = null
-                    val code = withContext(Dispatchers.IO) {
-                        Catbox.run(context, { line ->
-                            append(line)
-                            landed = landed ?: sendOutcome(line)
-                        }, "send", target, tmp.absolutePath)
-                    }
-                    when (landed) {
-                        true -> direct++
-                        false -> deposited++
-                        null -> {}
-                    }
-                    tmp.delete()
-                    if (code != 0 && !cancelRequested.value) problems += "Send to $target failed (exit $code)"
+                done++
+                // Label before staging: the cache copy of a big file
+                // would otherwise sit under the bare "Working…".
+                progress.value = "Staging $done/${uris.size}: ${displayName(context, uri)}"
+                progressFrac.value = null // staging: no percent yet
+                val f = withContext(Dispatchers.IO) { stageShared(context, uri) }
+                if (f == null) {
+                    problems += "${displayName(context, uri)} is unreadable"
+                    continue
                 }
+                staged.add(f)
+            }
+            val paths = staged.map { it.absolutePath }.toTypedArray()
+
+            // One binary invocation per target with every staged file:
+            // the child reuses its warm tunnel across the batch.
+            for (target in targets) {
+                if (cancelRequested.value || paths.isEmpty()) break
+
+                progress.value = "Sending ${staged.size} to $target"
+                progressFrac.value = null
+                val code = withContext(Dispatchers.IO) {
+                    Catbox.run(context, { line ->
+                        append(line)
+                        when (sendOutcome(line)) {
+                            true -> direct++
+                            false -> deposited++
+                            null -> {}
+                        }
+                    }, "send", target, *paths)
+                }
+                if (code != 0 && !cancelRequested.value) problems += "Send to $target failed (exit $code)"
             }
         } finally {
             canceled = cancelRequested.value
@@ -329,6 +327,9 @@ fun CatboxApp(shared: Shared = Shared(emptyList())) {
             busy.value = false
             progress.value = null
             cancelRequested.value = false
+            withContext(Dispatchers.IO) {
+                staged.forEach { f -> f.parentFile?.deleteRecursively() ?: f.delete() }
+            }
         }
         // Snackbars only after busy clears: the bar never outlives the message.
         if (canceled) {
@@ -1117,9 +1118,11 @@ fun humanWhen(epoch: Long): String {
 
 /**
  * The real display name of a SAF document: its URI path is a provider
- * row ID ("1000059202"), not a name, so ask the provider. A digits-only
- * stem is a provider row id in disguise, never a name a human chose:
- * send it as clipboard-<stamp> instead.
+ * row ID ("1000059202"), not a name, so ask the provider. The name is
+ * hostile input: every directory component is stripped, and relative
+ * paths are rejected outright. A digits-only stem is a provider row
+ * id in disguise, never a name a human chose: send it as
+ * clipboard-<stamp> instead.
  */
 fun displayName(context: android.content.Context, uri: Uri): String {
     var name = ""
@@ -1135,16 +1138,40 @@ fun displayName(context: android.content.Context, uri: Uri): String {
 
     if (name.isEmpty()) name = uri.lastPathSegment?.substringAfterLast('/') ?: ""
 
+    name = File(name).name // strips every directory component
+
     val stem = name.substringBeforeLast('.')
     val ext = name.substringAfterLast('.', "")
 
-    if (stem.isEmpty() || stem.all { it.isDigit() }) {
+    if (stem.isEmpty() || stem == "." || stem == ".." || stem.all { it.isDigit() }) {
         val stamp = java.time.LocalDateTime.now()
             .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
         return "clipboard-$stamp" + if (ext.isNotEmpty()) ".$ext" else ""
     }
 
     return name
+}
+
+/**
+ * Copies one shared content URI into its own fresh cache subdir under
+ * a sanitized name, and returns the staged file. The fresh subdir
+ * means two shared files never collide, and the canonical-parent
+ * check means a hostile DISPLAY_NAME can never leave it. Null when
+ * the provider has nothing to read.
+ */
+fun stageShared(context: android.content.Context, uri: Uri): File? {
+    val name = displayName(context, uri)
+    if (name.isEmpty() || name == "." || name == "..") return null
+
+    val dir = File(context.cacheDir, "send-" + java.util.UUID.randomUUID())
+    if (!dir.mkdirs()) return null
+
+    val f = File(dir, name)
+    if (f.canonicalFile.parentFile != dir.canonicalFile) return null
+
+    val input = context.contentResolver.openInputStream(uri) ?: return null
+    input.use { src -> f.outputStream().use { src.copyTo(it) } }
+    return f
 }
 
 /**

@@ -39,6 +39,8 @@ type progressReader struct {
 
 	rewrite bool // tty: redraw one line with \r instead of appending
 	printed bool // a rewritten line is on screen and needs closing
+	tty     bool // stderr terminal check, computed once per reader
+	ttySet  bool
 
 	onTick func(n int64) // deadline sliding; may be nil
 
@@ -127,13 +129,18 @@ func (p *progressReader) close() {
 
 // sink picks the writer and whether to rewrite: an injected writer
 // never rewrites unless told to (tests); bare stderr rewrites only on
-// a terminal — the app's pipe pane wants one line per tick.
+// a terminal — the app's pipe pane wants one line per tick. The
+// terminal check runs once per reader, not per tick.
 func (p *progressReader) sink() (io.Writer, bool) {
 	if p.w != nil {
 		return p.w, p.rewrite
 	}
 
-	if p.rewrite || stderrIsTerminal() {
+	if !p.ttySet {
+		p.tty, p.ttySet = stderrIsTerminal(), true
+	}
+
+	if p.rewrite || p.tty {
 		return os.Stderr, true
 	}
 

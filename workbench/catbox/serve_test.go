@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -268,7 +270,7 @@ func TestSharedBodyTwoTargets(t *testing.T) {
 		t.Fatalf("second opReady = %+v, want header-only deposit", m)
 	}
 
-	hdr, err := sealHeader(laptop.Key, phone.Key.Public(), sha)
+	hdr, _, err := sealHeader(laptop.Key, phone.Key.Public(), sha)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1230,6 +1232,10 @@ func TestDepositResumesAfterInterruption(t *testing.T) {
 
 	_ = conn.Close() // mid-deposit disconnect
 
+	// The retry must stat a finished partial: the old deposit flushes
+	// and releases its admission asynchronously after the close.
+	waitAdmission(t, st)
+
 	if metas, _ := st.spool.items(); len(metas) != 0 {
 		t.Fatalf("interrupted deposit must not appear as a spool entry: %+v", metas)
 	}
@@ -1255,6 +1261,10 @@ func TestDepositResumesAfterInterruption(t *testing.T) {
 	if m.Have != 2*chunkSize {
 		t.Fatalf("retry opReady Have = %d, want %d", m.Have, 2*chunkSize)
 	}
+
+	// The retry conn's admission releases asynchronously too: wait it
+	// out before the resumed send checks the shared budget.
+	waitAdmission(t, st)
 
 	// Third attempt through the real client: it resumes and completes.
 	conn = dial(t, st, laptop)
@@ -2251,14 +2261,16 @@ func TestDedupScopedToSender(t *testing.T) {
 	st := newTestStash(t)
 	sha := strings.Repeat("ab", 32)
 
-	for _, from := range []string{"laptop", "phone"} {
-		m := spoolMeta{ID: from, FileName: "f.txt", From: from, Target: "nas", Plain: 5, Size: 40, SHA: sha, At: 1}
+	ids := []string{"aaaaaaaaaaaaaa01", "aaaaaaaaaaaaaa02"} // newID-shaped: 16 hex chars
+
+	for i, from := range []string{"laptop", "phone"} {
+		m := spoolMeta{ID: ids[i], FileName: "f.txt", From: from, Target: "nas", Plain: 5, Size: 40, SHA: sha, At: 1}
 		if err := saveJSON(st.spool.metaPath(m.ID), m); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	st.dedup("nas", "phone", sha, "phone2")
+	st.dedup("nas", "phone", sha, strings.Repeat("cd", 8))
 
 	metas, err := st.spool.items()
 	if err != nil {
@@ -2387,5 +2399,252 @@ func TestMetrics(t *testing.T) {
 		if !strings.Contains(out, fmt.Sprintf("catbox_spool_bytes %d", used)) {
 			t.Errorf("bytes gauge does not match usage():\n%s", out)
 		}
+	}
+}
+
+// A negative or overflowing claimed size must never reach the cap
+// math: the first makes admitted negative, the second overflows it.
+func TestOpSendRejectsBadSize(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	st := newTestStash(t)
+	laptop := testPeerID("laptop")
+	nas := testPeerID("nas")
+
+	for _, id := range []*peerID{laptop, nas} {
+		conn := dial(t, st, id)
+		if err := joinReq(conn, id, "", testInvite(t, st)); err != nil {
+			t.Fatalf("join %s: %v", id.Name, err)
+		}
+
+		_ = conn.Close()
+	}
+
+	for _, size := range []int64{-1, math.MaxInt64} {
+		conn := dial(t, st, laptop)
+
+		if err := writeMsg(conn, msg{Op: opSend, Target: "nas", FileName: "x", Size: size, SHA: shaHexOf([]byte("x"))}); err != nil {
+			t.Fatal(err)
+		}
+
+		m, err := readMsg(conn)
+		_ = conn.Close()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if m.Op != opReady || m.OK || m.Err != "size out of range" {
+			t.Fatalf("size %d: got %+v, want a size refusal", size, m)
+		}
+
+		// The refused deposit holds no admitted bytes.
+		st.mu.Lock()
+		admitted := st.admitted
+		st.mu.Unlock()
+
+		if admitted != 0 {
+			t.Fatalf("size %d left %d admitted bytes", size, admitted)
+		}
+	}
+}
+
+// Wire IDs name files on disk: a traversal-shaped id must be refused
+// without reading outside the spool dir.
+func TestFetchDismissRejectMalformedID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	st := newTestStash(t)
+	laptop := testPeerID("laptop")
+	nas := testPeerID("nas")
+
+	for _, id := range []*peerID{laptop, nas} {
+		conn := dial(t, st, id)
+		if err := joinReq(conn, id, "", testInvite(t, st)); err != nil {
+			t.Fatalf("join %s: %v", id.Name, err)
+		}
+
+		_ = conn.Close()
+	}
+
+	for _, id := range []string{"../roster", "aaaaaaaaaaaaaaaa", "..", ""} {
+		for _, op := range []string{opFetch, opDismiss} {
+			conn := dial(t, st, nas)
+
+			if err := writeMsg(conn, msg{Op: op, ID: id}); err != nil {
+				t.Fatal(err)
+			}
+
+			m, err := readMsg(conn)
+			_ = conn.Close()
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if m.OK || m.Err == "" {
+				t.Fatalf("%s with id %q: got %+v, want a refusal", op, id, m)
+			}
+		}
+	}
+}
+
+// Concurrent joins, sends, and roster reloads must not race, lose a
+// join, or admit two bootstrap admins. Run under -race.
+func TestConcurrentServe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	ctx := context.Background()
+	st := newTestStash(t)
+	laptop := testPeerID("laptop")
+	nas := testPeerID("nas")
+
+	for _, id := range []*peerID{laptop, nas} {
+		conn := dial(t, st, id)
+		if err := joinReq(conn, id, "", testInvite(t, st)); err != nil {
+			t.Fatalf("join %s: %v", id.Name, err)
+		}
+
+		_ = conn.Close()
+	}
+
+	// One invite per joining member, minted up front.
+	names := []string{"phone", "tablet", "desk", "pi"}
+
+	codes := make([]string, len(names))
+	for i := range names {
+		codes[i] = testInvite(t, st)
+	}
+
+	var wg sync.WaitGroup
+
+	for i, name := range names {
+		wg.Add(1)
+
+		go func(name, code string) {
+			defer wg.Done()
+
+			id := testPeerID(name)
+
+			conn := dial(t, st, id)
+			defer func() { _ = conn.Close() }()
+
+			if err := joinReq(conn, id, "", code); err != nil {
+				t.Errorf("join %s: %v", name, err)
+			}
+		}(name, codes[i])
+	}
+
+	src := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(src, []byte("race"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two different files: concurrent deposits of the same content
+	// are the retry-evict case, where the newest closes the oldest.
+	other := filepath.Join(t.TempDir(), "g.txt")
+	if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range []string{src, other} {
+		path := f
+
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			conn := dial(t, st, laptop)
+			defer func() { _ = conn.Close() }()
+
+			if err := clientSend(ctx, conn, laptop, "nas", path, mustSHA(t, path)); err != nil {
+				t.Errorf("send: %v", err)
+			}
+		}()
+	}
+
+	for range 4 {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			st.reloadRoster()
+		}()
+	}
+
+	wg.Wait()
+
+	members := st.members()
+
+	if len(members) != len(names)+2 {
+		t.Fatalf("concurrent joins lost members: %+v", members)
+	}
+
+	admins := 0
+
+	for _, m := range members {
+		if m.Admin {
+			admins++
+		}
+	}
+
+	if admins != 1 {
+		t.Fatalf("concurrent joins admitted %d admins, want 1", admins)
+	}
+}
+
+// A stash that renames one member's stream onto another must fail
+// the pull: the sealed header's sender key is checked against the
+// roster entry for the claimed sender.
+func TestPullRejectsSpoofedSender(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	nas := testPeerID("nas")
+	laptop := testPeerID("laptop")
+	imposter := key.NewNode()
+
+	// The roster cache names "laptop" with a different key than the
+	// one that sealed the stream.
+	if err := saveRoster(rosterPath(peerConfigDir()), []member{{Name: "laptop", Key: imposter.Public(), DialKey: imposter.Public()}}); err != nil {
+		t.Fatal(err)
+	}
+
+	plain := []byte("spoofed bytes")
+
+	var sealed bytes.Buffer
+	if _, err := sealStream(laptop.Key, nas.Key.Public(), &sealed, bytes.NewReader(plain), shaHexOf(plain), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	it := item{ID: "x", FileName: "f.bin", From: "laptop", SHA: shaHexOf(plain), Plain: int64(len(plain)), Size: int64(sealed.Len())}
+	dir := t.TempDir()
+
+	c, s := net.Pipe()
+
+	go func() {
+		defer func() { _ = s.Close() }()
+
+		if m, err := readMsg(s); err != nil || m.Op != opFetch {
+			return
+		}
+
+		if err := writeMsg(s, msg{Op: opFile, OK: true, FileName: it.FileName, From: it.From, SHA: it.SHA, Size: it.Size, Have: 0}); err != nil {
+			return
+		}
+
+		_, _ = io.Copy(s, &sealed)
+	}()
+
+	err := clientFetch(context.Background(), c, nil, nas, it, dir)
+	_ = c.Close()
+
+	if err == nil || !strings.Contains(err.Error(), "does not match the roster entry") {
+		t.Fatalf("spoofed sender: err = %v, want a sender key mismatch", err)
+	}
+
+	if _, serr := os.Stat(filepath.Join(dir, it.FileName)); !os.IsNotExist(serr) {
+		t.Fatalf("spoofed delivery must not land: %v", serr)
 	}
 }

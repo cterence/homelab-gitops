@@ -41,6 +41,11 @@ type stash struct {
 	admitted  int64         // deposit bytes admitted but unfinished: concurrent deposits share the cap
 	depSeq    atomic.Uint64 // deposit arrival order: claim eviction follows it, not scheduling
 	spool     *spool
+
+	// rosterMu serializes roster read-modify-save-swap sequences
+	// (join, remove, reload): two concurrent joins must not
+	// overwrite each other or both bootstrap as admin.
+	rosterMu sync.Mutex
 }
 
 // bootRoster loads the stash's roster at serve boot: a corrupt file
@@ -244,8 +249,19 @@ func (st *stash) serveConn(rwc io.ReadWriteCloser, peer key.NodePublic) {
 // reloadRoster picks up an out-of-band roster edit (the stash-side
 // remove): when roster.json moved, the file is the source of truth.
 func (st *stash) reloadRoster() {
+	st.rosterMu.Lock()
+	defer st.rosterMu.Unlock()
+
 	fi, err := os.Stat(rosterPath(st.dir))
-	if err != nil || !fi.ModTime().After(st.rosterMod) {
+	if err != nil {
+		return
+	}
+
+	st.mu.Lock()
+	stale := fi.ModTime().After(st.rosterMod)
+	st.mu.Unlock()
+
+	if !stale {
 		return
 	}
 
@@ -258,6 +274,27 @@ func (st *stash) reloadRoster() {
 	st.roster = roster
 	st.rosterMod = fi.ModTime()
 	st.mu.Unlock()
+}
+
+// swapRoster saves members to disk and, only on success, swaps them
+// into memory — with rosterMod advanced so the next message skips the
+// reload. Callers hold rosterMu.
+func (st *stash) swapRoster(members []member) error {
+	if err := saveRoster(rosterPath(st.dir), members); err != nil {
+		return err
+	}
+
+	mod := time.Time{}
+	if fi, err := os.Stat(rosterPath(st.dir)); err == nil {
+		mod = fi.ModTime()
+	}
+
+	st.mu.Lock()
+	st.roster = members
+	st.rosterMod = mod
+	st.mu.Unlock()
+
+	return nil
 }
 
 // ensureStashDir refuses directories that are not a stash data dir:
@@ -380,6 +417,11 @@ func (st *stash) members() []member {
 }
 
 func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member, isMember bool, m msg) {
+	// The whole join is one roster read-modify-save-swap: concurrent
+	// joins serialize instead of overwriting each other.
+	st.rosterMu.Lock()
+	defer st.rosterMu.Unlock()
+
 	if isMember {
 		// Re-join refreshes the identity key and listener address; a
 		// different name is a rename. The wire key is taken without
@@ -419,17 +461,13 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 
 			// Save before the swap: a failed save leaves memory
 			// holding what disk holds.
-			if err := saveRoster(rosterPath(st.dir), members); err != nil {
+			if err := st.swapRoster(members); err != nil {
 				st.log.Error("saving roster", "err", err)
 
 				_ = writeMsg(rwc, msg{Op: opJoined, Err: "saving the roster failed; join again"})
 
 				return // no retarget: the disk roster keeps the old name
 			}
-
-			st.mu.Lock()
-			st.roster = members
-			st.mu.Unlock()
 		}
 
 		if newName != cur.Name {
@@ -463,9 +501,16 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 
 	// Admission: an empty roster bootstraps its admin — the first
 	// member ever joins without a code. Every join after that must
-	// present a live one-time invite an admin minted.
-	admin := len(st.members()) == 0
-	if !admin && !st.takeInvite(m.Code) {
+	// present a live one-time invite an admin minted. The invite is
+	// burned only after the roster is saved: a failed save must not
+	// consume the member's only code. rosterMu keeps the empty-roster
+	// check and the append one sequence, so two concurrent first
+	// joins cannot both bootstrap as admin.
+	st.mu.Lock()
+	admin := len(st.roster) == 0
+	st.mu.Unlock()
+
+	if !admin && !st.liveInvite(m.Code) {
 		_ = writeMsg(rwc, msg{Op: opJoined, Err: "join requires an invite code; ask an admin to run catbox invite"})
 
 		return
@@ -475,9 +520,7 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 	members := append(append([]member(nil), st.roster...), member{Name: m.Name, Key: ident, DialKey: peer, Addr: tailcat.Addr(m.Addr), Admin: admin, Joined: time.Now().Unix()})
 	st.mu.Unlock()
 
-	// Save before the swap: a failed save must not admit the member
-	// into memory.
-	if err := saveRoster(rosterPath(st.dir), members); err != nil {
+	if err := st.swapRoster(members); err != nil {
 		st.log.Error("saving roster", "err", err)
 
 		_ = writeMsg(rwc, msg{Op: opJoined, Err: "saving the roster failed; join again"})
@@ -485,9 +528,9 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 		return
 	}
 
-	st.mu.Lock()
-	st.roster = members
-	st.mu.Unlock()
+	if !admin {
+		st.burnInvite(m.Code) // single use, now that the join is durable
+	}
 
 	st.log.Info("member joined", "name", m.Name, "admin", admin, "listening", m.Addr != "")
 
@@ -506,12 +549,27 @@ func (st *stash) addInvite(iv invite) {
 	}
 }
 
-// takeInvite validates and burns a join code: single use.
-func (st *stash) takeInvite(code string) bool {
+// liveInvite reports whether code matches an unexpired invite, without
+// consuming it. Callers hold rosterMu.
+func (st *stash) liveInvite(code string) bool {
 	if code == "" {
 		return false
 	}
 
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	for _, iv := range st.invites {
+		if iv.Code == code && iv.Expires > time.Now().Unix() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// burnInvite removes a join code and persists the rest: single use.
+func (st *stash) burnInvite(code string) {
 	st.mu.Lock()
 
 	for i, iv := range st.invites {
@@ -524,13 +582,11 @@ func (st *stash) takeInvite(code string) bool {
 				st.log.Error("saving invites", "err", err)
 			}
 
-			return true
+			return
 		}
 	}
 
 	st.mu.Unlock()
-
-	return false
 }
 
 // opInvite mints a one-time join code; admins only.
@@ -556,6 +612,14 @@ func (st *stash) opInvite(rwc io.ReadWriteCloser, me member) {
 
 func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 	seq := st.depSeq.Add(1)
+
+	// A negative or oversized claimed size breaks the cap math and
+	// can overflow it: refuse before it is admitted anywhere.
+	if m.Size < 0 || m.Size > st.max {
+		_ = writeMsg(rwc, msg{Op: opReady, Err: "size out of range"})
+
+		return
+	}
 
 	if !validSHA(m.SHA) {
 		_ = writeMsg(rwc, msg{Op: opReady, Err: "sha must be empty or 64 lowercase hex chars"})
@@ -610,7 +674,13 @@ func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 		keep = spoolPartialPath(st.spool.dir, me.Name, m.SHA, m.Size)
 	}
 
-	if over := usage + st.admitted + m.Size - have - st.max; over > 0 {
+	// Subtraction, never addition: usage+admitted+m.Size can overflow
+	// int64 and flip negative, admitting the deposit.
+	st.mu.Lock()
+	over := (m.Size - have) - (st.max - usage - st.admitted)
+	st.mu.Unlock()
+
+	if over > 0 {
 		if reclaimed := st.spool.evictPartials(over, keep); reclaimed >= over {
 			st.log.Info("evicted stale deposit partials", "bytes", reclaimed)
 
@@ -624,7 +694,7 @@ func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 
 	st.mu.Lock()
 
-	if usage+st.admitted+m.Size-have > st.max {
+	if m.Size-have > st.max-usage-st.admitted {
 		st.mu.Unlock()
 
 		_ = writeMsg(rwc, msg{Op: opReady, Err: "spool full"})
@@ -672,6 +742,10 @@ func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 			return
 		}
 
+		// The hold attach took lasts until the sidecar is persisted:
+		// a concurrent delete must not reclaim the shared body first.
+		defer st.spool.releaseAttach(meta)
+
 		done, err := readMsg(rwc)
 		if err != nil || done.Op != opSent {
 			return // the header was not a header: nothing is persisted
@@ -697,7 +771,7 @@ func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 		return
 	}
 
-	src := &progressReader{r: rwc, total: m.Size, label: "relayed", every: time.Second, onTick: func(int64) {
+	src := &progressReader{r: rwc, total: m.Size, label: "relayed", every: time.Second, w: io.Discard, onTick: func(int64) {
 		// Sliding deadline: bytes flowing extend the hour, so big
 		// deposits are bounded by inactivity, not total time.
 		if c, ok := rwc.(net.Conn); ok {
@@ -735,14 +809,16 @@ func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 	st.log.Info("deposited", "id", meta.ID, "target", target.Name, "bytes", meta.Size)
 
 	if validSHA(done.SHA) {
-		if err := st.patchMeta(meta.ID, func(sm *spoolMeta) { sm.SHA = done.SHA }); err != nil {
-			// An unrecorded SHA disables the receiver's integrity
-			// check: fail the deposit; a retry is idempotent.
-			st.log.Warn("recording delivery sha failed", "id", meta.ID, "err", err)
+		if done.SHA != meta.SHA {
+			if err := st.patchMeta(meta.ID, func(sm *spoolMeta) { sm.SHA = done.SHA }); err != nil {
+				// An unrecorded SHA disables the receiver's integrity
+				// check: fail the deposit; a retry is idempotent.
+				st.log.Warn("recording delivery sha failed", "id", meta.ID, "err", err)
 
-			_ = writeMsg(rwc, msg{Op: opDone, Err: "recording the delivery failed; send again"})
+				_ = writeMsg(rwc, msg{Op: opDone, Err: "recording the delivery failed; send again"})
 
-			return
+				return
+			}
 		}
 
 		st.dedup(target.Name, me.Name, done.SHA, meta.ID)
@@ -800,9 +876,6 @@ func (st *stash) dedup(target, from, sha, keep string) {
 	if sha == "" {
 		return
 	}
-
-	st.mu.Lock()
-	defer st.mu.Unlock()
 
 	metas, err := st.spool.items()
 	if err != nil {
@@ -909,7 +982,7 @@ func (st *stash) opFetch(rwc io.ReadWriteCloser, me member, m msg) {
 		}
 	}
 
-	src := &progressReader{r: blob, total: meta.Size, label: "relayed", every: time.Second, onTick: func(int64) {
+	src := &progressReader{r: blob, total: meta.Size, label: "relayed", every: time.Second, w: io.Discard, onTick: func(int64) {
 		if c, ok := rwc.(net.Conn); ok {
 			_ = c.SetDeadline(time.Now().Add(idleTimeout)) // sliding, like the deposit
 		}
@@ -966,6 +1039,9 @@ func (st *stash) opDismiss(rwc io.ReadWriteCloser, me member, m msg) {
 // items go with them. An admin-less mesh (the last admin resets) is
 // recovered by catbox admin --data DIR on the stash.
 func (st *stash) opRemove(rwc io.ReadWriteCloser, me member, m msg) {
+	st.rosterMu.Lock()
+	defer st.rosterMu.Unlock()
+
 	target := me.Name
 
 	if m.Target != "" && m.Target != me.Name {
@@ -991,19 +1067,13 @@ func (st *stash) opRemove(rwc io.ReadWriteCloser, me member, m msg) {
 		return
 	}
 
-	if err := saveRoster(rosterPath(st.dir), kept); err != nil {
+	if err := st.swapRoster(kept); err != nil {
 		st.log.Error("saving roster", "err", err)
 
 		_ = writeMsg(rwc, msg{Op: opAcked, Err: "saving the roster failed; remove again"})
 
 		return // the removal is not durable: don't sweep the member's files
 	}
-
-	// Swap only on success: a failed save that half-applied would lock
-	// the member out until restart.
-	st.mu.Lock()
-	st.roster = kept
-	st.mu.Unlock()
 
 	if metas, err := st.spool.items(); err == nil {
 		for _, meta := range metas {

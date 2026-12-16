@@ -104,9 +104,10 @@ func jsonEnvelope(err error) []byte {
 }
 
 // tokenFromStdin reads the invite token (or bare stash address) from
-// r, trimming surrounding whitespace.
+// r, trimming surrounding whitespace. Capped: a token is tiny, and a
+// redirected file must not be slurped whole.
 func tokenFromStdin(r io.Reader) (string, error) {
-	b, err := io.ReadAll(r)
+	b, err := io.ReadAll(io.LimitReader(r, 64<<10))
 	if err != nil {
 		return "", fmt.Errorf("reading token from stdin: %w", err)
 	}
@@ -403,7 +404,13 @@ func run() error {
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					if err := runStatus(ctx, c.Bool("json")); err != nil {
-						return &jsonError{err}
+						// The JSON envelope only for --json: a plain
+						// interactive run gets one prose line.
+						if c.Bool("json") {
+							return &jsonError{err}
+						}
+
+						return err
 					}
 
 					return nil
@@ -457,18 +464,31 @@ func run() error {
 					}()
 
 					for _, src := range srcs {
-						path, label := src.path, src.path
+						var path, shaHex string
 
-						if path == "" {
-							body := src.body
+						label := src.path
 
-							if src.stdin {
-								if body, err = io.ReadAll(os.Stdin); err != nil {
-									return fmt.Errorf("reading stdin: %w", err)
-								}
+						switch {
+						case src.path != "":
+							path = src.path
+
+							var err error
+							if shaHex, err = fileSHA256(path); err != nil {
+								return fmt.Errorf("hashing %s: %w", path, err)
 							}
 
-							if path, err = spoolSend(body); err != nil {
+						case src.stdin:
+							var err error
+							if path, shaHex, err = spoolStdin(os.Stdin); err != nil {
+								return err
+							}
+
+							spooled = append(spooled, filepath.Dir(path))
+							label = filepath.Base(path)
+
+						default:
+							var err error
+							if path, shaHex, err = spoolSend(src.body); err != nil {
 								return err
 							}
 
@@ -482,11 +502,6 @@ func run() error {
 						// clientSend's to dial, per file: a long
 						// transfer starves its idle deadline, and the
 						// next file must not inherit a dead conn.
-						shaHex, err := fileSHA256(path)
-						if err != nil {
-							return fmt.Errorf("hashing %s: %w", path, err)
-						}
-
 						if err := clientSend(ctx, nil, id, target, path, shaHex); err != nil {
 							return fmt.Errorf("sending %s: %w", label, err)
 						}

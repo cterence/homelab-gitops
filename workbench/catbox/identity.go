@@ -90,8 +90,6 @@ func loadPeerID(name string, stash tailcat.Addr) (*peerID, bool, error) {
 			}
 		}
 
-		id.StashAddr = resolvedStash(id.StashAddr)
-
 		return id, false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, false, fmt.Errorf("reading %s: %w", path, err)
@@ -110,18 +108,15 @@ func loadPeerID(name string, stash tailcat.Addr) (*peerID, bool, error) {
 		return nil, false, err
 	}
 
-	id.StashAddr = resolvedStash(stash)
-
 	return id, true, nil
 }
 
 // resolveStash embeds the DERP relay details in a stash address so
 // dials skip the DERP map fetch. Best-effort: the unresolved address
-// is returned when the map is unreachable, and the next load retries.
-func resolveStash(addr tailcat.Addr) tailcat.Addr {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
+// is returned when the map is unreachable, and the next dial retries.
+// It runs only when dialing the stash, on the caller's context —
+// offline commands never wait on the HTTPS fetch.
+func resolveStash(ctx context.Context, addr tailcat.Addr) tailcat.Addr {
 	ra, err := addr.Resolve(ctx)
 	if err != nil {
 		return addr
@@ -142,7 +137,7 @@ type stashAddrCache struct {
 // embedded: the cached resolution when it matches the raw address,
 // else a fresh one, cached. The raw address stays the source of
 // truth in identity.json, so a stale cache is always recoverable.
-func resolvedStash(raw tailcat.Addr) tailcat.Addr {
+func resolvedStash(ctx context.Context, raw tailcat.Addr) tailcat.Addr {
 	dir, err := peerDir()
 	if err != nil {
 		return raw
@@ -156,7 +151,7 @@ func resolvedStash(raw tailcat.Addr) tailcat.Addr {
 		}
 	}
 
-	ra := resolveStash(raw)
+	ra := resolveStash(ctx, raw)
 	if ra == raw {
 		return raw // unresolved: the dial fetches the map itself
 	}

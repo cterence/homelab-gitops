@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"os"
@@ -9,6 +10,83 @@ import (
 )
 
 const evictSHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestValidID(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{newID(), true},
+		{"aaaaaaaaaaaaaaaa", true},
+		{"0123456789abcdef", true},
+		{"", false},
+		{"aaa", false},
+		{"aaaaaaaaaaaaaaaaa", false}, // one too long
+		{"AAAAAAAAAAAAAAAA", false},  // uppercase is not ours
+		{"../roster", false},
+		{"..", false},
+		{"aaaaaaaaaaaa/gg", false},
+		{"aaaaaaaaaaaa.gg", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			if got := validID(tt.id); got != tt.want {
+				t.Fatalf("validID(%q) = %v, want %v", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
+// A body held by an in-flight attach must survive the last sidecar's
+// deletion; once the hold is gone, the reclaim works again.
+func TestAttachHoldProtectsBody(t *testing.T) {
+	s, err := openSpool(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := spoolBodyPath(s.dir, "alice", evictSHA, 100)
+	if err := os.WriteFile(body, make([]byte, 10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	first := spoolMeta{ID: "aaaaaaaaaaaaaaaa", FileName: "f", From: "alice", Target: "nas", SHA: evictSHA, Plain: 100, Size: 10, Header: []byte("h")}
+	if err := saveJSON(s.metaPath(first.ID), first); err != nil {
+		t.Fatal(err)
+	}
+
+	am := spoolMeta{FileName: "f", From: "alice", Target: "bob", SHA: evictSHA, Plain: 100}
+
+	second, err := s.attach(bytes.NewReader(make([]byte, headerLen)), am)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The last sidecar's delete must not reclaim the held body.
+	if err := s.delete(first.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(body); err != nil {
+		t.Fatalf("body reclaimed mid-attach: %v", err)
+	}
+
+	// The caller persists the attached sidecar, then releases.
+	if err := saveJSON(s.metaPath(second.ID), second); err != nil {
+		t.Fatal(err)
+	}
+
+	s.releaseAttach(am)
+
+	if err := s.delete(second.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(body); !os.IsNotExist(err) {
+		t.Fatalf("unreferenced body survived the last delete: %v", err)
+	}
+}
 
 // writePartial creates one deposit partial of n bytes with the given
 // mtime, so candidates only differ in size and age.
