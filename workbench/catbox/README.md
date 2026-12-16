@@ -23,6 +23,10 @@ daemonless peers, everything end-to-end encrypted.
 - Files are sealed to the recipient's node key: 64 KiB
   XChaCha20-Poly1305 chunks under a per-file key wrapped in a sealed
   box (age's STREAM construction). The stash relays ciphertext only.
+  Every stream ends with a final chunk carrying the last-chunk
+  marker — possibly an empty one — so a truncated stream never
+  decrypts as whole, and the receiver checks the sealed header's
+  sender key against the roster entry for the claimed sender.
 - One file sent to N peers parks one shared body at the stash: the
   per-recipient sealed header rides the sidecar, so a second target's
   deposit moves ~117 bytes and each copy disappears as its target

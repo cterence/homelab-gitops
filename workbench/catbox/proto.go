@@ -120,14 +120,13 @@ func writeMsg(w io.Writer, m msg) error {
 		return fmt.Errorf("marshal %s: %w", m.Op, err)
 	}
 
-	var frame [4]byte
-	binary.BigEndian.PutUint32(frame[:], uint32(len(b)))
+	// Frame and body in one write: two writes split the 4-byte header
+	// into its own packet.
+	buf := make([]byte, 4, 4+len(b))
+	binary.BigEndian.PutUint32(buf, uint32(len(b)))
+	buf = append(buf, b...)
 
-	if _, err := w.Write(frame[:]); err != nil {
-		return fmt.Errorf("write frame: %w", err)
-	}
-
-	if _, err := w.Write(b); err != nil {
+	if _, err := w.Write(buf); err != nil {
 		return fmt.Errorf("write %s: %w", m.Op, err)
 	}
 

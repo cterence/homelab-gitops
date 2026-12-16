@@ -33,7 +33,7 @@ func TestListenerAnnouncesDirectSender(t *testing.T) {
 	old := os.Stderr
 	os.Stderr = capW
 
-	if err := writeMsg(c, msg{Op: opSend, Target: "nas", From: "macbook-home", FileName: "hello.txt", Size: 5}); err != nil {
+	if err := writeMsg(c, msg{Op: opSend, Target: "nas", From: "macbook-home", FileName: "hello.txt", Size: 5, SHA: shaHexOf([]byte("hello"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,7 +79,7 @@ func TestListenerReceivesDirect(t *testing.T) {
 	lc, c := testListener(t, nas)
 	defer func() { _ = c.Close() }()
 
-	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "hello.txt", Size: 5}); err != nil {
+	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "hello.txt", Size: 5, SHA: shaHexOf([]byte("hello"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -187,7 +187,7 @@ func TestListenerShaMismatch(t *testing.T) {
 	lc, c := testListener(t, nas)
 	defer func() { _ = c.Close() }()
 
-	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "bad.txt", Size: 5}); err != nil {
+	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "bad.txt", Size: 5, SHA: shaHexOf([]byte("hello"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,13 +212,24 @@ func TestListenerShaMismatch(t *testing.T) {
 		t.Fatalf("sha mismatch should fail, got %+v", m)
 	}
 
-	entries, err := os.ReadDir(lc.inbox)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The refusal precedes the handler's deferred cleanup: poll.
+	deadline := time.Now().Add(2 * time.Second)
 
-	if len(entries) != 0 {
-		t.Fatalf("inbox should be empty: %v", entries)
+	for {
+		entries, err := os.ReadDir(lc.inbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(entries) == 0 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("inbox should be empty: %v", entries)
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -259,7 +270,9 @@ func TestListenerBoundsOversizeSend(t *testing.T) {
 	lc, c := testListener(t, nas)
 	defer func() { _ = c.Close() }()
 
-	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "liar.txt", Size: 5}); err != nil {
+	payload := bytes.Repeat([]byte("x"), 100)
+
+	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "liar.txt", Size: 5, SHA: shaHexOf(payload)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -271,8 +284,6 @@ func TestListenerBoundsOversizeSend(t *testing.T) {
 	if m.Op != opReady || !m.OK {
 		t.Fatalf("ready = %+v", m)
 	}
-
-	payload := bytes.Repeat([]byte("x"), 100)
 
 	go func() {
 		_, _ = sealStream(key.NewNode(), nas.Key.Public(), c, bytes.NewReader(payload), shaHexOf(payload), 0)
@@ -287,7 +298,9 @@ func TestListenerBoundsOversizeSend(t *testing.T) {
 		t.Fatalf("oversize send must fail, got %+v", m)
 	}
 
-	// The refusal precedes the handler's deferred temp cleanup: poll.
+	// The refusal precedes the handler's deferred cleanup; the
+	// content-keyed partial is resumable and legitimately stays —
+	// poll until only it remains.
 	deadline := time.Now().Add(2 * time.Second)
 
 	for {
@@ -296,7 +309,15 @@ func TestListenerBoundsOversizeSend(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(entries) == 0 {
+		delivered := false
+
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), ".part-") {
+				delivered = true
+			}
+		}
+
+		if !delivered {
 			break
 		}
 
@@ -316,5 +337,76 @@ func TestListenRequiresIdentity(t *testing.T) {
 	err := runListen(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "run join with --name") {
 		t.Fatalf("listen without identity: err = %v, want the join hint", err)
+	}
+}
+
+// A negative claimed size corrupts the receive budget math: refuse it
+// before any bytes move.
+func TestListenerRefusesNegativeSize(t *testing.T) {
+	nas := testPeerID("nas")
+
+	lc, c := testListener(t, nas)
+	defer func() { _ = c.Close() }()
+
+	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "x", Size: -1, SHA: shaHexOf([]byte("x"))}); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := readMsg(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if m.OK || m.Err != "size out of range" {
+		t.Fatalf("negative size must be refused, got %+v", m)
+	}
+
+	entries, err := os.ReadDir(lc.inbox)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("refused send must not write files: %v %v", err, entries)
+	}
+}
+
+// An empty SHA keys nothing on a direct send: every real sender
+// hashes before sealing, so the listener insists on one.
+func TestListenerRefusesEmptySHA(t *testing.T) {
+	nas := testPeerID("nas")
+
+	_, c := testListener(t, nas)
+	defer func() { _ = c.Close() }()
+
+	if err := writeMsg(c, msg{Op: opSend, Target: "nas", FileName: "x", Size: 5}); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := readMsg(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if m.OK || m.Err == "" {
+		t.Fatalf("empty SHA must be refused, got %+v", m)
+	}
+}
+
+// The announce names the sender by dial key, never by the wire claim:
+// the roster's entry for the connection's peer wins.
+func TestSenderFromRoster(t *testing.T) {
+	mac := key.NewNode()
+	roster := []member{{Name: "macbook", Key: key.NewNode().Public(), DialKey: mac.Public()}}
+
+	peer := mac.Public()
+	if got := senderFromRoster(roster, peer, "imposter"); got != "macbook" {
+		t.Fatalf("senderFromRoster by dial key = %q, want macbook", got)
+	}
+
+	// Unknown peer: the wire claim, display-only.
+	if got := senderFromRoster(roster, key.NewNode().Public(), "claimant"); got != "claimant" {
+		t.Fatalf("senderFromRoster fallback = %q, want claimant", got)
+	}
+
+	// Unknown peer and no claim.
+	if got := senderFromRoster(nil, key.NewNode().Public(), ""); got != "unknown peer" {
+		t.Fatalf("senderFromRoster empty = %q, want unknown peer", got)
 	}
 }

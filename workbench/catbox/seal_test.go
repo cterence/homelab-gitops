@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -246,4 +247,78 @@ func TestOpenStreamRejects(t *testing.T) {
 			t.Fatalf("err = %v, want errCorrupt", err)
 		}
 	})
+}
+
+// TestSealStreamAlwaysMarksFinalChunk: empty files and exact chunk
+// multiples end with an empty final chunk carrying the last marker.
+// Without it a stash could truncate a file at any chunk boundary and
+// append a bare terminator — the stream would decrypt as whole.
+func TestSealStreamAlwaysMarksFinalChunk(t *testing.T) {
+	sender := key.NewNode()
+	recipient := key.NewNode()
+
+	for _, size := range []int{0, chunkSize, 3 * chunkSize} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			plain := make([]byte, size)
+			rand.Read(plain)
+			shaHex := shaHexOf(plain)
+
+			var sealed bytes.Buffer
+			if _, err := sealStream(sender, recipient.Public(), &sealed, bytes.NewReader(plain), shaHex, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+			if _, _, _, err := openStream(recipient, bytes.NewReader(sealed.Bytes()), &out, 0, nil); err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			if !bytes.Equal(out.Bytes(), plain) {
+				t.Fatal("content mismatch")
+			}
+
+			// The attack: cut the stream after the first chunk and
+			// append a bare terminator.
+			cut := headerLen
+			if size > 0 {
+				cut += chunkFrameLen
+			}
+
+			trunc := append(append([]byte{}, sealed.Bytes()[:cut]...), 0, 0, 0, 0)
+
+			var truncated bytes.Buffer
+			if _, _, _, err := openStream(recipient, bytes.NewReader(trunc), &truncated, 0, nil); !errors.Is(err, errCorrupt) {
+				t.Fatalf("truncated stream err = %v, want errCorrupt", err)
+			}
+		})
+	}
+}
+
+// A chunk arriving after the final marker is corruption, not extra
+// data: the receiver must not deliver bytes past the marked end.
+func TestOpenStreamRejectsChunkAfterFinal(t *testing.T) {
+	sender := key.NewNode()
+	recipient := key.NewNode()
+
+	plain := bytes.Repeat([]byte("y"), chunkSize+5)
+
+	var sealed bytes.Buffer
+	if _, err := sealStream(sender, recipient.Public(), &sealed, bytes.NewReader(plain), shaHexOf(plain), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	b := sealed.Bytes()
+	tailAt := headerLen + chunkFrameLen             // start of the final chunk's frame
+	frameLen := binary.BigEndian.Uint32(b[tailAt:]) // its wire size
+	frame := b[tailAt : tailAt+4+int(frameLen)]
+
+	// The final frame twice, then the terminator.
+	dup := append(append([]byte{}, b[:tailAt]...), frame...)
+	dup = append(dup, frame...)
+	dup = append(dup, 0, 0, 0, 0)
+
+	var out bytes.Buffer
+	if _, _, _, err := openStream(recipient, bytes.NewReader(dup), &out, 0, nil); !errors.Is(err, errCorrupt) {
+		t.Fatalf("chunk after the final marker: err = %v, want errCorrupt", err)
+	}
 }

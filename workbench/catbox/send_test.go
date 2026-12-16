@@ -59,7 +59,7 @@ func TestTextFileName(t *testing.T) {
 }
 
 func TestSpoolSend(t *testing.T) {
-	path, err := spoolSend([]byte("hello"))
+	path, sha, err := spoolSend([]byte("hello"))
 	if err != nil {
 		t.Fatalf("spoolSend() error = %v", err)
 	}
@@ -70,6 +70,10 @@ func TestSpoolSend(t *testing.T) {
 		t.Fatalf("spooled name = %q, want text-*.txt", base)
 	}
 
+	if sha != shaHexOf([]byte("hello")) {
+		t.Fatalf("spoolSend sha = %q, want %q", sha, shaHexOf([]byte("hello")))
+	}
+
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading spool: %v", err)
@@ -77,5 +81,29 @@ func TestSpoolSend(t *testing.T) {
 
 	if string(b) != "hello" {
 		t.Fatalf("spooled body = %q, want %q", b, "hello")
+	}
+}
+
+// spoolStdin streams instead of slurping: the SHA comes out of the
+// same pass as the copy.
+func TestSpoolStdin(t *testing.T) {
+	path, sha, err := spoolStdin(strings.NewReader("hello from stdin"))
+	if err != nil {
+		t.Fatalf("spoolStdin() error = %v", err)
+	}
+
+	defer func() { _ = os.RemoveAll(filepath.Dir(path)) }()
+
+	if sha != shaHexOf([]byte("hello from stdin")) {
+		t.Fatalf("spoolStdin sha = %q, want %q", sha, shaHexOf([]byte("hello from stdin")))
+	}
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading spool: %v", err)
+	}
+
+	if string(b) != "hello from stdin" {
+		t.Fatalf("spooled body = %q", b)
 	}
 }

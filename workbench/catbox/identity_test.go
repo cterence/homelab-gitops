@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,11 +11,14 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// The stash address in identity.json stays raw (re-resolvable); the
-// relay-embedded form is a cache keyed by the raw address, and a
-// failed dial drops it.
+// The stash address in identity.json stays raw: commands that never
+// dial the stash never wait on the HTTPS resolution. The
+// relay-embedded form is a cache keyed by the raw address, consulted
+// only when dialing, and a failed dial drops it.
 func TestStashAddrCache(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+
+	ctx := context.Background()
 
 	const raw = tailcat.Addr("tcunused") // unresolvable: no network in tests
 
@@ -41,6 +45,14 @@ func TestStashAddrCache(t *testing.T) {
 		t.Errorf("identity stash address: got %s, want %s", saved.StashAddr, raw)
 	}
 
+	// loadPeerID never resolves: even a warm cache returns the raw
+	// address to anything but the dial paths.
+	if id, _, err := loadPeerID("", ""); err != nil {
+		t.Fatal(err)
+	} else if id.StashAddr != raw {
+		t.Errorf("dial address: got %s, want %s", id.StashAddr, raw)
+	}
+
 	ci := tailcat.ConnInfo{RegionID: 7}
 	ci.Region = []*tailcfg.DERPRegion{{
 		RegionID: 7,
@@ -54,30 +66,24 @@ func TestStashAddrCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if id, _, err := loadPeerID("", ""); err != nil {
-		t.Fatal(err)
-	} else if id.StashAddr != raw {
-		t.Errorf("dial address: got %s, want %s", id.StashAddr, raw)
+	if got := resolvedStash(ctx, raw); got != raw {
+		t.Errorf("resolvedStash: got %s, want %s (unresolvable raw)", got, raw)
 	}
 
-	// A matching cache is served to callers.
+	// A matching cache is served to dial paths.
 	if err := saveJSON(cachePath, stashAddrCache{Raw: raw, Resolved: resolved}); err != nil {
 		t.Fatal(err)
 	}
 
-	if id, _, err := loadPeerID("", ""); err != nil {
-		t.Fatal(err)
-	} else if id.StashAddr != resolved {
-		t.Errorf("dial address: got %s, want %s", id.StashAddr, resolved)
+	if got := resolvedStash(ctx, raw); got != resolved {
+		t.Errorf("resolvedStash: got %s, want %s", got, resolved)
 	}
 
 	// A failed dial drops the cache: the next command re-resolves.
 	unresolveStash()
 
-	if id, _, err := loadPeerID("", ""); err != nil {
-		t.Fatal(err)
-	} else if id.StashAddr != raw {
-		t.Errorf("dial address after unresolve: got %s, want %s", id.StashAddr, raw)
+	if got := resolvedStash(ctx, raw); got != raw {
+		t.Errorf("resolvedStash after unresolve: got %s, want %s", got, raw)
 	}
 }
 

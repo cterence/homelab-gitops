@@ -159,6 +159,23 @@ func TestStatusJSONErrorEnvelope(t *testing.T) {
 	}
 }
 
+// A plain interactive status failure prints one prose line, not the
+// --json error envelope.
+func TestStatusPlainErrorIsProse(t *testing.T) {
+	out, code := runCLI(t, "status")
+	if code != 1 {
+		t.Fatalf("catbox status: exit = %d, want 1", code)
+	}
+
+	if strings.Contains(out, `"error"`) || strings.Contains(out, `"exit_code"`) {
+		t.Fatalf("plain status error must not print a JSON envelope: %q", out)
+	}
+
+	if !strings.Contains(out, "catbox:") {
+		t.Fatalf("plain status error must be prose: %q", out)
+	}
+}
+
 func TestJSONEnvelope(t *testing.T) {
 	got := string(jsonEnvelope(fmt.Errorf("%w: no such x", errNotFound)))
 	want := `{"error":{"exit_code":4,"message":"not found: no such x"}}`

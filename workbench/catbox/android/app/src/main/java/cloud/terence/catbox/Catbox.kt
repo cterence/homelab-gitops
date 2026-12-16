@@ -171,20 +171,20 @@ object Catbox {
 
     /** The invite token for enrolling another device; the binary's
      *  error (no identity, not an admin, stash unreachable) when it
-     *  fails — the caller tells them apart by shape. */
+     *  fails — the caller tells them apart by shape. Stderr is merged
+     *  into the read stream (redirectErrorStream), so the last
+     *  non-log line is the token or the error. */
     fun invite(context: Context): String {
         val p = builder(context, "invite").start()
         val out = StringBuilder()
-        val err = StringBuilder()
         try {
             p.inputStream.bufferedReader().forEachLine { out.appendLine(it) }
-            p.errorStream.bufferedReader().forEachLine { err.appendLine(it) }
         } catch (_: java.io.IOException) {
         }
-        if (p.waitFor() != 0) {
-            return err.toString().lineSequence().firstOrNull { it.isNotBlank() } ?: "invite failed"
-        }
-        return out.toString().lineSequence().firstOrNull { it.isNotBlank() } ?: "invite failed"
+        p.waitFor()
+        return out.toString().lineSequence()
+            .filter { it.isNotBlank() && !it.startsWith("time=") }
+            .lastOrNull() ?: "invite failed"
     }
 
     private fun readCache(context: Context, name: String): String? = try {
@@ -226,9 +226,26 @@ object Catbox {
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
-                resolver.openOutputStream(uri)?.use { out ->
-                    f.inputStream().use { it.copyTo(out) }
+
+                // A null stream or a mid-copy failure must not publish
+                // an empty file and delete the staged download: drop the
+                // pending row and keep f, so the next publish retries.
+                val out = try {
+                    resolver.openOutputStream(uri)
+                } catch (_: Exception) {
+                    null
                 }
+                val copied = out != null && try {
+                    out.use { o -> f.inputStream().use { it.copyTo(o, 256 * 1024) } }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (!copied) {
+                    resolver.delete(uri, null, null)
+                    continue
+                }
+
                 val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
                 f.delete()

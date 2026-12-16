@@ -76,21 +76,22 @@ var (
 
 // sealHeader builds the per-recipient header: the sender's key plus
 // a sealed box over the file secret — the only recipient-specific
-// part of a sealed stream.
-func sealHeader(sender key.NodePrivate, recipient key.NodePublic, shaHex string) ([]byte, error) {
+// part of a sealed stream. It also returns the file secret so the
+// caller does not derive it twice.
+func sealHeader(sender key.NodePrivate, recipient key.NodePublic, shaHex string) ([]byte, [fileKeyLen + prefixLen]byte, error) {
 	secret := fileSecret(sender, shaHex)
 
 	senderRaw, err := tailcat.NodePublic{NodePublic: sender.Public()}.MarshalBinary()
 	if err != nil {
-		return nil, fmt.Errorf("encoding sender key: %w", err)
+		return nil, secret, fmt.Errorf("encoding sender key: %w", err)
 	}
 
 	header := append(senderRaw, sender.SealTo(recipient, secret[:])...)
 	if len(header) != headerLen {
-		return nil, fmt.Errorf("header is %d bytes, want %d", len(header), headerLen)
+		return nil, secret, fmt.Errorf("header is %d bytes, want %d", len(header), headerLen)
 	}
 
-	return header, nil
+	return header, secret, nil
 }
 
 // sealStream seals src to dst for recipient, continuing at plaintext
@@ -99,12 +100,10 @@ func sealHeader(sender key.NodePrivate, recipient key.NodePublic, shaHex string)
 // secret. It returns the total plaintext size (offset plus what it
 // sealed).
 func sealStream(sender key.NodePrivate, recipient key.NodePublic, dst io.Writer, src io.Reader, shaHex string, offset int64) (int64, error) {
-	header, err := sealHeader(sender, recipient, shaHex)
+	header, secret, err := sealHeader(sender, recipient, shaHex)
 	if err != nil {
 		return 0, err
 	}
-
-	secret := fileSecret(sender, shaHex)
 
 	aead, err := chacha20poly1305.NewX(secret[:fileKeyLen])
 	if err != nil {
@@ -118,11 +117,12 @@ func sealStream(sender key.NodePrivate, recipient key.NodePublic, dst io.Writer,
 	var prefix [prefixLen]byte
 	copy(prefix[:], secret[fileKeyLen:])
 
-	buf := make([]byte, chunkSize)
+	// One buffer per stream, one write per chunk: frame length plus
+	// ciphertext together, sealed in place.
+	out := make([]byte, 4, 4+chunkSize+aead.Overhead())
 
 	var (
 		nonce     [nonceLen]byte
-		frame     [4]byte
 		seq       uint64
 		plainSize int64
 	)
@@ -132,24 +132,26 @@ func sealStream(sender key.NodePrivate, recipient key.NodePublic, dst io.Writer,
 		plainSize = offset
 	}
 
+	// lastChunk tracks whether a final chunk with the last marker was
+	// already emitted.
+	lastChunk := false
+
 	for {
-		n, rerr := io.ReadFull(src, buf)
+		n, rerr := io.ReadFull(src, out[4:4+chunkSize])
 		if n > 0 {
 			plainSize += int64(n)
 
 			last := byte(0)
 			if rerr != nil {
 				last = 1
+
+				lastChunk = true
 			}
 
-			ct := aead.Seal(nil, chunkNonce(&nonce, prefix, seq, last), buf[:n], nil)
-			binary.BigEndian.PutUint32(frame[:], uint32(len(ct)))
+			ct := aead.Seal(out[4:4], chunkNonce(&nonce, prefix, seq, last), out[4:4+n], nil)
+			binary.BigEndian.PutUint32(out[:4], uint32(len(ct)))
 
-			if _, err := dst.Write(frame[:]); err != nil {
-				return 0, fmt.Errorf("writing chunk frame: %w", err)
-			}
-
-			if _, err := dst.Write(ct); err != nil {
+			if _, err := dst.Write(out[:4+len(ct)]); err != nil {
 				return 0, fmt.Errorf("writing chunk: %w", err)
 			}
 
@@ -165,9 +167,22 @@ func sealStream(sender key.NodePrivate, recipient key.NodePublic, dst io.Writer,
 		}
 	}
 
-	binary.BigEndian.PutUint32(frame[:], 0)
+	// Empty files and exact chunk multiples: the final chunk was
+	// full-size, so the marker rides an empty final chunk instead.
+	// Without it a stream truncated at any chunk boundary would
+	// decrypt as whole.
+	if !lastChunk {
+		ct := aead.Seal(out[4:4], chunkNonce(&nonce, prefix, seq, 1), nil, nil)
+		binary.BigEndian.PutUint32(out[:4], uint32(len(ct)))
 
-	if _, err := dst.Write(frame[:]); err != nil {
+		if _, err := dst.Write(out[:4+len(ct)]); err != nil {
+			return 0, fmt.Errorf("writing final chunk: %w", err)
+		}
+	}
+
+	binary.BigEndian.PutUint32(out[:4], 0)
+
+	if _, err := dst.Write(out[:4]); err != nil {
 		return 0, fmt.Errorf("writing terminator: %w", err)
 	}
 
@@ -225,6 +240,11 @@ func openStream(recipient key.NodePrivate, src io.Reader, dst io.Writer, offset 
 		plainSize = offset
 	}
 
+	// The final chunk's marker must be present exactly once, directly
+	// before the terminator: without it a stream truncated at any
+	// chunk boundary would decrypt as whole.
+	lastSeen := false
+
 	for {
 		if _, err := io.ReadFull(src, frame[:]); err != nil {
 			return noSender, 0, "", fmt.Errorf("%w: missing terminator", errCorrupt)
@@ -232,7 +252,15 @@ func openStream(recipient key.NodePrivate, src io.Reader, dst io.Writer, offset 
 
 		n := binary.BigEndian.Uint32(frame[:])
 		if n == 0 {
+			if !lastSeen {
+				return noSender, 0, "", fmt.Errorf("%w: missing final chunk marker", errCorrupt)
+			}
+
 			break
+		}
+
+		if lastSeen {
+			return noSender, 0, "", fmt.Errorf("%w: chunk after the final marker", errCorrupt)
 		}
 
 		if n < uint32(aead.Overhead()) || n > uint32(len(ct)) {
@@ -249,6 +277,8 @@ func openStream(recipient key.NodePrivate, src io.Reader, dst io.Writer, offset 
 			if err != nil {
 				return noSender, 0, "", errCorrupt
 			}
+
+			lastSeen = true
 		}
 
 		if _, err := dst.Write(pt); err != nil {
@@ -291,39 +321,35 @@ func relayFrames(dst io.Writer, src io.Reader, have int64) (int64, error) {
 		return 0, fmt.Errorf("%w: resume offset %d not chunk-aligned", errCorrupt, have)
 	}
 
-	var frame [4]byte
-
 	var total int64
 
-	buf := make([]byte, chunkSize+chacha20poly1305.Overhead)
+	// One buffer, one write per frame: the 4-byte length travels with
+	// its payload.
+	buf := make([]byte, 4+chunkSize+chacha20poly1305.Overhead)
 
 	for {
-		if _, err := io.ReadFull(src, frame[:]); err != nil {
+		if _, err := io.ReadFull(src, buf[:4]); err != nil {
 			return 0, fmt.Errorf("%w: missing terminator", errCorrupt)
 		}
 
-		n := binary.BigEndian.Uint32(frame[:])
+		n := binary.BigEndian.Uint32(buf[:4])
 		if n == 0 {
-			if _, err := dst.Write(frame[:]); err != nil {
+			if _, err := dst.Write(buf[:4]); err != nil {
 				return 0, err
 			}
 
 			return total + 4, nil
 		}
 
-		if n > uint32(len(buf)) {
+		if n > uint32(len(buf)-4) {
 			return 0, fmt.Errorf("%w: chunk length %d out of range", errCorrupt, n)
 		}
 
-		if _, err := io.ReadFull(src, buf[:n]); err != nil {
+		if _, err := io.ReadFull(src, buf[4:4+n]); err != nil {
 			return 0, fmt.Errorf("%w: chunk cut short", errCorrupt)
 		}
 
-		if _, err := dst.Write(frame[:]); err != nil {
-			return 0, err
-		}
-
-		if _, err := dst.Write(buf[:n]); err != nil {
+		if _, err := dst.Write(buf[:4+n]); err != nil {
 			return 0, err
 		}
 

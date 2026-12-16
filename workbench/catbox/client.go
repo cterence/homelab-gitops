@@ -4,6 +4,7 @@ package main
 // no resident process: dial, do one op, exit.
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,7 +79,7 @@ func lockPeer(ctx context.Context) (release func(), err error) {
 // clientConn opens a tailcat tunnel to the stash and dials the
 // protocol port. Close both when done.
 func clientConn(ctx context.Context, id *peerID) (net.Conn, *tailcat.Client, error) {
-	c := &tailcat.Client{Server: id.StashAddr, Key: id.DialKey, Logf: func(string, ...any) {}}
+	c := &tailcat.Client{Server: resolvedStash(ctx, id.StashAddr), Key: id.DialKey, Logf: func(string, ...any) {}}
 
 	conn, err := c.DialTCPPort(ctx, catboxPort)
 	if err != nil {
@@ -279,8 +280,14 @@ func resumedSuffix(offset int64) string {
 // stashConn dials a fresh stash connection on the shared engine.
 // Ctrl-C must close the conn to unblock a stuck write.
 func stashConn(ctx context.Context, id *peerID) (io.ReadWriteCloser, error) {
-	conn, err := tunnelClient(id.StashAddr, id.DialKey).DialTCPPort(ctx, catboxPort)
+	conn, err := tunnelClient(resolvedStash(ctx, id.StashAddr), id.DialKey).DialTCPPort(ctx, catboxPort)
 	if err != nil {
+		// Not a cancel: maybe stale relay details — drop the cache so
+		// the next command re-resolves them from the raw address.
+		if ctx.Err() == nil {
+			unresolveStash()
+		}
+
 		return nil, fmt.Errorf("connecting to stash: %w", err)
 	}
 
@@ -428,6 +435,8 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 		if rwc, err = dialStash(); err != nil {
 			return fmt.Errorf("target unreachable and the stash is down: %w", err)
 		}
+
+		directTried = false // a fresh conn: nothing burned its deadline yet
 	}
 
 	roster, err := refreshRoster(rwc)
@@ -497,7 +506,7 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 		hdrOnly := m.Hdr
 
 		if hdrOnly {
-			hdr, err := sealHeader(id.Key, target.Key, shaHex)
+			hdr, _, err := sealHeader(id.Key, target.Key, shaHex)
 			if err != nil {
 				return err
 			}
@@ -539,7 +548,7 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 
 	fmt.Fprintf(os.Stderr, "depositing %s at the stash%s...\n", humanBytes(info.Size()-resumed), resumedSuffix(resumed))
 
-	pathFn, stopPath := livePath(ctx, tunnelClient(id.StashAddr, id.DialKey))
+	pathFn, stopPath := livePath(ctx, stashTunnel(ctx, id))
 	defer stopPath()
 
 	src := &progressReader{r: f, total: info.Size(), offset: resumed, label: "depositing", every: time.Second, path: pathFn}
@@ -572,9 +581,11 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 		return fmt.Errorf("deposit failed: %s", m.Err)
 	}
 
-	p := discoPath(ctx, tunnelClient(id.StashAddr, id.DialKey))
-	if s := pathFn(); s != "" {
-		p = s // the poller watched this transfer's actual path
+	// The poller watched this transfer's actual path; only a silent
+	// poller pays for the blocking disco ping.
+	p := pathFn()
+	if p == "" {
+		p = discoPath(ctx, stashTunnel(ctx, id))
 	}
 
 	fmt.Printf("sent %s to %s via stash (%s, sha256 %s%s%s)\n", filepath.Base(path), targetName, humanBytes(info.Size()), shaHex[:12], resumedSuffix(resumed), pathSuffix(p))
@@ -591,6 +602,12 @@ var tunnelClients sync.Map
 func tunnelClient(addr tailcat.Addr, dialKey key.NodePrivate) *tailcat.Client {
 	c, _ := tunnelClients.LoadOrStore(string(addr), &tailcat.Client{Server: addr, Key: dialKey, Logf: func(string, ...any) {}})
 	return c.(*tailcat.Client)
+}
+
+// stashTunnel is the tunnel client for stash-path reports, resolving
+// the relay details like the dial paths do.
+func stashTunnel(ctx context.Context, id *peerID) *tailcat.Client {
+	return tunnelClient(resolvedStash(ctx, id.StashAddr), id.DialKey)
 }
 
 // tryDirect sends straight to the target's listener, once. Direct is
@@ -910,6 +927,14 @@ func clientFetch(ctx context.Context, rwc io.ReadWriteCloser, cl *tailcat.Client
 		return fmt.Errorf("fetch %s: %s", it.ID, m.Err)
 	}
 
+	// The SHA is this pull's only integrity check: a stash that strips
+	// it must not be able to hand over unverified bytes.
+	if m.SHA == "" {
+		cleanup = true
+
+		return fmt.Errorf("%s: the stash omitted the file hash", m.FileName)
+	}
+
 	// The stash arbitrates the resume: a rejected Have means the
 	// partial cannot be trusted (or no longer matches) — start over.
 	offered := have
@@ -941,8 +966,16 @@ func clientFetch(ctx context.Context, rwc io.ReadWriteCloser, cl *tailcat.Client
 	src := &progressReader{r: io.LimitReader(rwc, m.Size), total: it.Plain, offset: have, label: "received", every: time.Second, path: pathFn}
 
 	// The stream ends at its terminator; no size bound needed here.
-	_, plainSize, sha, err := openStream(id.Key, src, f, have, h)
+	w := bufio.NewWriterSize(f, 256<<10)
+	sender, plainSize, sha, err := openStream(id.Key, src, w, have, h)
 	src.close() // sealed streams self-terminate: no EOF reaches the reader
+
+	// Buffered plaintext must land before the close check means anything.
+	if err == nil {
+		if ferr := w.Flush(); ferr != nil {
+			err = fmt.Errorf("writing the received file: %w", ferr)
+		}
+	}
 
 	// A failed close means plaintext may be missing: never deliver it.
 	if cerr := f.Close(); err == nil && cerr != nil {
@@ -957,6 +990,17 @@ func clientFetch(ctx context.Context, rwc io.ReadWriteCloser, cl *tailcat.Client
 		}
 
 		return err
+	}
+
+	// The sealed header pins the true sender: when the cached roster
+	// knows the claimed sender, the keys must match — a lying stash
+	// cannot rename one member's stream onto another.
+	if roster, rerr := loadRoster(rosterPath(peerConfigDir())); rerr == nil {
+		if mem, ok := memberByName(roster, m.From); ok && mem.Key != sender {
+			cleanup = true
+
+			return fmt.Errorf("%s: the sender key does not match the roster entry for %s", m.FileName, m.From)
+		}
 	}
 
 	if m.SHA != "" && sha != m.SHA {

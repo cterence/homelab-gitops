@@ -5,6 +5,7 @@ package main
 // sender falls back to the stash for.
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -110,7 +111,17 @@ func runListen(ctx context.Context, log *slog.Logger, inboxDir string) error {
 }
 
 // registerListener joins the stash, publishing (or clearing) our address.
+// The peer lock is held like every other client command: two tailcat
+// engines on the same dial key flap the WireGuard endpoint between
+// themselves, and on Android the listener races status, send, and recv.
 func registerListener(ctx context.Context, id *peerID, addr tailcat.Addr) error {
+	release, err := lockPeer(ctx)
+	if err != nil {
+		return err
+	}
+
+	defer release()
+
 	conn, cl, err := clientConn(ctx, id)
 	if err != nil {
 		return err
@@ -162,6 +173,21 @@ func senderName(sender key.NodePublic) string {
 	}
 
 	return "unknown"
+}
+
+// senderFromRoster names a direct send's sender for the announce: the
+// roster entry the connection's dial key belongs to, else the
+// display-only wire claim.
+func senderFromRoster(members []member, peer key.NodePublic, claimed string) string {
+	if m, ok := memberByDialKey(members, peer); ok {
+		return m.Name
+	}
+
+	if claimed == "" {
+		return "unknown peer"
+	}
+
+	return claimed
 }
 
 type listener struct {
@@ -225,8 +251,15 @@ func (lc *listener) listenConn(rwc io.ReadWriteCloser) {
 // receive takes one sealed stream to the inbox, resuming from this
 // transfer's partial when there is one.
 func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
-	if !validSHA(m.SHA) {
-		_ = writeMsg(rwc, msg{Op: opReady, Err: "sha must be empty or 64 lowercase hex chars"})
+	if !validSHA(m.SHA) || m.SHA == "" {
+		_ = writeMsg(rwc, msg{Op: opReady, Err: "sha must be 64 lowercase hex chars"})
+
+		return
+	}
+
+	// A negative claimed size corrupts the budget math.
+	if m.Size < 0 {
+		_ = writeMsg(rwc, msg{Op: opReady, Err: "size out of range"})
 
 		return
 	}
@@ -270,29 +303,24 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 		}
 	}()
 
+	// The roster is the announce's and the sender check's name source.
+	members, _ := loadRoster(rosterPath(peerConfigDir()))
+
+	// The connection's peer key, when the engine knows one: it is a
+	// dial key, so the roster resolves it for the announce, the live
+	// path, and the completion report.
+	var peer key.NodePublic
+	if conn, ok := rwc.(net.Conn); ok && lc.srv != nil {
+		peer, _ = lc.srv.PeerKey(conn.RemoteAddr())
+	}
+
 	// Announce before the bytes move: the CLI log and the app's row
 	// both come from this plain stderr line. The name is resolved
-	// from the roster by peer key when the engine knows it — a
-	// claimed name on the wire is display-only, never an identity.
-	from := m.From
-
-	if conn, ok := rwc.(net.Conn); ok && lc.srv != nil {
-		if peer, pok := lc.srv.PeerKey(conn.RemoteAddr()); pok {
-			if name := senderName(peer); name != "unknown" {
-				from = name
-			}
-		}
-	}
-
-	if from == "" {
-		from = "unknown peer"
-	}
+	// from the roster by dial key — a claimed name on the wire is
+	// display-only, never an identity.
+	from := senderFromRoster(members, peer, m.From)
 
 	fmt.Fprintf(os.Stderr, "%s is sending %s directly (%s%s)\n", from, m.FileName, humanBytes(m.Size), resumedSuffix(have))
-
-	// The roster view rides the wire for other clients; this binary
-	// caches none of it — the stash is the roster source.
-	members, _ := loadRoster(rosterPath(peerConfigDir()))
 
 	if err := writeMsg(rwc, msg{Op: opReady, OK: true, Have: have, Members: members}); err != nil {
 		return
@@ -303,10 +331,8 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 	// pinging; the listener just watches its own state.
 	var pathFn func() string
 
-	if conn, ok := rwc.(net.Conn); ok && lc.srv != nil {
-		if peer, ok := lc.srv.PeerKey(conn.RemoteAddr()); ok {
-			pathFn = func() string { return pathOf(lc.srv.Status(), peer) }
-		}
+	if !peer.IsZero() {
+		pathFn = func() string { return pathOf(lc.srv.Status(), peer) }
 	}
 
 	// The stream ends at its terminator, but the bytes are bounded by
@@ -319,8 +345,16 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 		}
 	}}
 
-	sender, plainSize, sha, err := openStream(lc.id.Key, src, &budgetWriter{w: f, max: m.Size - have}, have, h)
+	w := bufio.NewWriterSize(f, 256<<10)
+	sender, plainSize, sha, err := openStream(lc.id.Key, src, &budgetWriter{w: w, max: m.Size - have}, have, h)
 	src.close() // sealed streams self-terminate: no EOF ever reaches the reader
+
+	// Buffered plaintext must land before the close check means anything.
+	if err == nil {
+		if ferr := w.Flush(); ferr != nil {
+			err = fmt.Errorf("writing the received file: %w", ferr)
+		}
+	}
 
 	// A failed close means plaintext may be missing: never deliver it.
 	if cerr := f.Close(); err == nil && cerr != nil {
@@ -334,6 +368,17 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 		fmt.Fprintf(os.Stderr, "receive failed: %v\n", err)
 
 		_ = writeMsg(rwc, msg{Op: opDone, Err: "corrupt sealed stream"})
+
+		return
+	}
+
+	// The sealed header pins the true sender: when the roster knows
+	// the conn's peer, the identity key must match its entry — a
+	// spoofed wire name must not survive the transfer.
+	if mem, ok := memberByDialKey(members, peer); ok && mem.Key != sender {
+		lc.log.Warn("direct receive sender key mismatch", "claimed", m.From)
+
+		_ = writeMsg(rwc, msg{Op: opDone, Err: "sender key mismatch"})
 
 		return
 	}
@@ -361,7 +406,7 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 
 	done = true
 
-	p := lc.senderPath(sender)
+	p := lc.senderPath(peer)
 	lc.log.Info("received directly", "filename", filepath.Base(dst), "from", senderName(sender), "size", humanBytes(plainSize), "resumed", have, "path", p)
 
 	// Plain line for humans and the app's pane (slog lines are noise

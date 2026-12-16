@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,18 +46,54 @@ func textFileName(t time.Time) string {
 }
 
 // spoolSend stages body in a temp dir under the delivered name, so
-// clientSend ships it like any file. Remove the dir after the send.
-func spoolSend(body []byte) (string, error) {
+// clientSend ships it like any file. It returns the staged path and
+// the body's SHA. Remove the dir after the send.
+func spoolSend(body []byte) (string, string, error) {
 	dir, err := os.MkdirTemp("", "catbox-send-*")
 	if err != nil {
-		return "", fmt.Errorf("creating spool dir: %w", err)
+		return "", "", fmt.Errorf("creating spool dir: %w", err)
 	}
 
 	path := filepath.Join(dir, textFileName(time.Now()))
 
 	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return "", fmt.Errorf("writing spool: %w", err)
+		return "", "", fmt.Errorf("writing spool: %w", err)
 	}
 
-	return path, nil
+	sum := sha256.Sum256(body)
+
+	return path, hex.EncodeToString(sum[:]), nil
+}
+
+// spoolStdin streams stdin into a temp dir under the delivered name,
+// hashing as it copies — the whole stream never sits in RAM and no
+// second read is needed for the SHA. Remove the dir after the send.
+func spoolStdin(r io.Reader) (string, string, error) {
+	dir, err := os.MkdirTemp("", "catbox-send-*")
+	if err != nil {
+		return "", "", fmt.Errorf("creating spool dir: %w", err)
+	}
+
+	path := filepath.Join(dir, textFileName(time.Now()))
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", "", fmt.Errorf("writing spool: %w", err)
+	}
+
+	h := sha256.New()
+
+	_, err = io.Copy(io.MultiWriter(f, h), r)
+
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+
+	if err != nil {
+		_ = os.RemoveAll(dir)
+
+		return "", "", fmt.Errorf("writing spool: %w", err)
+	}
+
+	return path, hex.EncodeToString(h.Sum(nil)), nil
 }
