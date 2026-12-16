@@ -87,9 +87,9 @@ func TestJoinAdmission(t *testing.T) {
 	_ = conn.Close()
 
 	// A wrong or expired code is refused too.
-	st.mu.Lock()
-	st.invites = append(st.invites, invite{Code: "expired", Expires: time.Now().Add(-time.Minute).Unix()})
-	st.mu.Unlock()
+	if err := st.store.addInvite(invite{Code: "expired", Expires: time.Now().Add(-time.Minute).Unix()}); err != nil {
+		t.Fatal(err)
+	}
 
 	conn = dial(t, st, nas)
 	if err := joinReq(conn, nas, "", "expired"); err == nil {
@@ -160,28 +160,6 @@ func TestInviteRequiresAdmin(t *testing.T) {
 	}
 }
 
-// TestInviteStoreRoundtrip: expired codes are pruned on load.
-func TestInviteStoreRoundtrip(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Now().Unix()
-
-	if err := saveInvites(invitePath(dir), []invite{
-		{Code: "live", Expires: now + 60},
-		{Code: "dead", Expires: now - 60},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := loadInvites(invitePath(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(got) != 1 || got[0].Code != "live" {
-		t.Fatalf("invites = %+v, want only live", got)
-	}
-}
-
 // TestGrantAdmin: the stash-side grant promotes a member on disk,
 // granting an existing admin is a no-op, and the running stash picks
 // the edit up on its next message.
@@ -217,7 +195,7 @@ func TestGrantAdmin(t *testing.T) {
 		t.Fatal("granting an unknown member must fail")
 	}
 
-	// reloadRoster picks the edit up; nas can now mint.
+	// The grant landed in the shared database; nas can now mint.
 	conn := dial(t, st, nas)
 	defer func() { _ = conn.Close() }()
 
@@ -226,71 +204,66 @@ func TestGrantAdmin(t *testing.T) {
 	}
 }
 
-// TestBootQuarantine: a corrupt roster or invite file must not brick
-// serve — it is moved aside and the boot starts empty.
+// TestBootQuarantine: a corrupt database must not brick serve — it is
+// moved aside and the boot starts empty. Corrupt legacy JSON files are
+// quarantined during the import instead (db_test.go covers those).
 func TestBootQuarantine(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	dir := t.TempDir()
 
-	if err := os.WriteFile(rosterPath(dir), []byte("{not json"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "catbox.db"), []byte("not a database"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	roster, err := bootRoster(rosterPath(dir), testLogger())
-	if err != nil || len(roster) != 0 {
-		t.Fatalf("bootRoster = %v, %v; want empty", roster, err)
+	if _, err := openStore(dir); err == nil {
+		t.Fatal("openStore on a corrupt database must fail")
 	}
 
-	if _, err := os.Stat(rosterPath(dir) + ".corrupt"); err != nil {
-		t.Fatalf("corrupt roster not quarantined: %v", err)
-	}
-
-	if err := os.WriteFile(invitePath(dir), []byte("{not json"), 0o600); err != nil {
+	if err := quarantineDB(dir); err != nil {
 		t.Fatal(err)
 	}
 
-	invites, err := bootInvites(invitePath(dir), testLogger())
-	if err != nil || len(invites) != 0 {
-		t.Fatalf("bootInvites = %v, %v; want empty", invites, err)
+	if _, err := os.Stat(filepath.Join(dir, "catbox.db.corrupt")); err != nil {
+		t.Fatalf("corrupt database not quarantined: %v", err)
 	}
 
-	if _, err := os.Stat(invitePath(dir) + ".corrupt"); err != nil {
-		t.Fatalf("corrupt invites not quarantined: %v", err)
+	// The retry opens a fresh, empty database.
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatalf("openStore after quarantine: %v", err)
 	}
 
-	// A healthy file loads normally, quarantine or not.
-	if err := saveRoster(rosterPath(dir), []member{{Name: "nas"}}); err != nil {
-		t.Fatal(err)
+	members, err := st.loadMembers()
+	if err != nil || len(members) != 0 {
+		t.Fatalf("after quarantine members = %+v, %v; want empty", members, err)
 	}
 
-	roster, err = bootRoster(rosterPath(dir), testLogger())
-	if err != nil || len(roster) != 1 || roster[0].Name != "nas" {
-		t.Fatalf("bootRoster = %v, %v; want nas", roster, err)
-	}
+	_ = st.close()
 }
 
-// not a stash data dir — a peer's config dir holds a roster.json too,
-// but it is a cache, and editing it would report success while
-// changing nothing.
 // TestStashDirGuard: stash-host commands refuse a directory that is
-// not a stash data dir — a peer's config dir holds a roster.json too,
-// but it is a cache, and editing it would report success while
+// not a stash data dir — a peer's config dir holds a peer identity row
+// and a roster cache, and editing them would report success while
 // changing nothing.
 func TestStashDirGuard(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	ctx := context.Background()
 
-	// A plausible peer config dir: a peer identity and a roster cache.
+	// A plausible peer config dir: a peer identity row and a roster cache.
 	dir := t.TempDir()
-	if err := saveJSON(filepath.Join(dir, "identity.json"), testPeerID("laptop")); err != nil {
+	st := openTestStore(t, dir)
+
+	if err := st.saveKV("identity", testPeerID("laptop")); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := saveRoster(rosterPath(dir), []member{{Name: "nas"}}); err != nil {
+	if err := st.replaceMembers([]member{{Name: "nas"}}); err != nil {
 		t.Fatal(err)
 	}
+
+	_ = st.close()
 
 	if _, err := grantAdmin(ctx, dir, "nas"); err == nil || !strings.Contains(err.Error(), "not a stash data dir") {
 		t.Fatalf("grant on a peer config dir = %v; want refusal", err)
@@ -301,7 +274,9 @@ func TestStashDirGuard(t *testing.T) {
 	}
 
 	// The cache must be untouched.
-	kept, err := loadRoster(rosterPath(dir))
+	st2 := openTestStore(t, dir)
+
+	kept, err := st2.loadMembers()
 	if err != nil || len(kept) != 1 {
 		t.Fatalf("refused commands must not touch the cache: %v %+v", err, kept)
 	}

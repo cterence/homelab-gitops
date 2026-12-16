@@ -14,7 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,57 +34,53 @@ type stash struct {
 	max int64
 	ttl time.Duration
 
-	mu        sync.Mutex
-	roster    []member
-	rosterMod time.Time // roster.json mtime at last load: external edits reload
-	invites   []invite
-	admitted  int64         // deposit bytes admitted but unfinished: concurrent deposits share the cap
-	depSeq    atomic.Uint64 // deposit arrival order: claim eviction follows it, not scheduling
-	spool     *spool
-
-	// rosterMu serializes roster read-modify-save-swap sequences
-	// (join, remove, reload): two concurrent joins must not
-	// overwrite each other or both bootstrap as admin.
-	rosterMu sync.Mutex
+	mu       sync.Mutex
+	admitted int64         // deposit bytes admitted but unfinished: concurrent deposits share the cap
+	depSeq   atomic.Uint64 // deposit arrival order: claim eviction follows it, not scheduling
+	spool    *spool
+	store    *store
 }
 
-// bootRoster loads the stash's roster at serve boot: a corrupt file
-// is quarantined (<path>.corrupt) and serve starts empty — a
-// truncated write must not brick the stash. Members rejoin with
-// invites; the first rejoin bootstraps as admin again.
-func bootRoster(path string, log *slog.Logger) ([]member, error) {
-	roster, err := loadRoster(path)
-	if err == nil {
-		return roster, nil
+// legacyError marks a failure caused by a pre-migration JSON file,
+// not by the database itself: runServe must not quarantine a healthy
+// database because a legacy file was corrupt.
+type legacyError struct{ error }
+
+// quarantineDB moves the database files aside so a corrupt database
+// cannot brick the stash: serve restarts empty and members rejoin.
+func quarantineDB(dir string) error {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		path := filepath.Join(dir, "catbox.db"+suffix)
+		if err := os.Rename(path, path+".corrupt"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("quarantining %s: %w", path, err)
+		}
 	}
 
-	if rerr := os.Rename(path, path+".corrupt"); rerr != nil {
-		return nil, fmt.Errorf("quarantining corrupt roster: %w", rerr)
-	}
-
-	log.Warn("corrupt roster quarantined; starting empty", "err", err)
-
-	return nil, nil
-}
-
-// bootInvites is loadRoster's twin for the invite store: corrupt codes
-// are quarantined and dropped rather than stopping the boot.
-func bootInvites(path string, log *slog.Logger) ([]invite, error) {
-	invites, err := loadInvites(path)
-	if err == nil {
-		return invites, nil
-	}
-
-	if rerr := os.Rename(path, path+".corrupt"); rerr != nil {
-		return nil, fmt.Errorf("quarantining corrupt invites: %w", rerr)
-	}
-
-	log.Warn("corrupt invites quarantined; starting empty", "err", err)
-
-	return nil, nil
+	return nil
 }
 
 func runServe(ctx context.Context, log *slog.Logger, dataDir string, region int64, max int64, ttl time.Duration, healthAddr string) error {
+	st0, err := openStore(dataDir)
+	if err != nil {
+		var leg legacyError
+		if errors.As(err, &leg) {
+			return err
+		}
+
+		if qerr := quarantineDB(dataDir); qerr != nil {
+			return err
+		}
+
+		log.Warn("database quarantined; starting empty", "err", err)
+
+		st0, err = openStore(dataDir)
+		if err != nil {
+			return err
+		}
+	}
+
+	defer func() { _ = st0.close() }()
+
 	id, created, err := loadStashIdentity(ctx, dataDir, region)
 	if err != nil {
 		return err
@@ -94,29 +90,18 @@ func runServe(ctx context.Context, log *slog.Logger, dataDir string, region int6
 		log.Info("identity created", "dir", dataDir)
 	}
 
-	roster, err := bootRoster(rosterPath(dataDir), log)
-	if err != nil {
-		return err
-	}
-
-	invites, err := bootInvites(invitePath(dataDir), log)
-	if err != nil {
-		return err
-	}
-
-	sp, err := openSpool(spoolDir(dataDir), log)
+	sp, err := openSpool(spoolDir(dataDir), log, st0)
 	if err != nil {
 		return err
 	}
 
 	st := &stash{
-		dir:     dataDir,
-		log:     log,
-		max:     max,
-		ttl:     ttl,
-		roster:  roster,
-		invites: invites,
-		spool:   sp,
+		dir:   dataDir,
+		log:   log,
+		max:   max,
+		ttl:   ttl,
+		spool: sp,
+		store: st0,
 	}
 
 	st.srv = &tailcat.Server{
@@ -132,7 +117,12 @@ func runServe(ctx context.Context, log *slog.Logger, dataDir string, region int6
 
 	defer func() { _ = st.srv.Close() }()
 
-	log.Info("listening", "port", catboxPort, "members", len(st.roster)) // no address: it's a capability
+	n, err := st0.countMembers()
+	if err != nil {
+		return err
+	}
+
+	log.Info("listening", "port", catboxPort, "members", n) // no address: it's a capability
 
 	health := startHealth(log, healthAddr, st)
 
@@ -174,14 +164,9 @@ func runServe(ctx context.Context, log *slog.Logger, dataDir string, region int6
 	}
 }
 
-// sweepInvites prunes expired codes and persists the rest.
+// sweepInvites prunes expired codes.
 func (st *stash) sweepInvites() error {
-	st.mu.Lock()
-	st.invites = pruneInvites(st.invites, time.Now().Unix())
-	invites := append([]invite(nil), st.invites...)
-	st.mu.Unlock()
-
-	return saveInvites(invitePath(st.dir), invites)
+	return st.store.pruneInvitesDB(time.Now().Unix())
 }
 
 func spoolDir(dataDir string) string { return dataDir + "/spool" }
@@ -218,8 +203,6 @@ func (st *stash) serveConn(rwc io.ReadWriteCloser, peer key.NodePublic) {
 			return
 		}
 
-		st.reloadRoster()
-
 		me, isMember := st.lookupMember(peer)
 		switch {
 		case m.Op == opJoin:
@@ -246,97 +229,64 @@ func (st *stash) serveConn(rwc io.ReadWriteCloser, peer key.NodePublic) {
 	}
 }
 
-// reloadRoster picks up an out-of-band roster edit (the stash-side
-// remove): when roster.json moved, the file is the source of truth.
-func (st *stash) reloadRoster() {
-	st.rosterMu.Lock()
-	defer st.rosterMu.Unlock()
-
-	fi, err := os.Stat(rosterPath(st.dir))
-	if err != nil {
-		return
-	}
-
-	st.mu.Lock()
-	stale := fi.ModTime().After(st.rosterMod)
-	st.mu.Unlock()
-
-	if !stale {
-		return
-	}
-
-	roster, err := loadRoster(rosterPath(st.dir))
-	if err != nil {
-		return // unreadable edit: keep serving the roster we have
-	}
-
-	st.mu.Lock()
-	st.roster = roster
-	st.rosterMod = fi.ModTime()
-	st.mu.Unlock()
-}
-
-// swapRoster saves members to disk and, only on success, swaps them
-// into memory — with rosterMod advanced so the next message skips the
-// reload. Callers hold rosterMu.
-func (st *stash) swapRoster(members []member) error {
-	if err := saveRoster(rosterPath(st.dir), members); err != nil {
-		return err
-	}
-
-	mod := time.Time{}
-	if fi, err := os.Stat(rosterPath(st.dir)); err == nil {
-		mod = fi.ModTime()
-	}
-
-	st.mu.Lock()
-	st.roster = members
-	st.rosterMod = mod
-	st.mu.Unlock()
-
-	return nil
-}
-
 // ensureStashDir refuses directories that are not a stash data dir:
-// a peer's config dir also holds a roster.json, but it is a cache —
-// editing it would report success while changing nothing. The stash
-// is identified by its identity, the tailcat key serve creates on
-// first boot; a peer identity does not parse as one (its fields do
+// a peer's config dir also holds an identity row, but it is a peer
+// key — editing it would report success while changing nothing. The
+// stash is identified by its identity, the tailcat key serve creates
+// on first boot; a peer identity does not parse as one (its fields do
 // not map, so it unmarshals to the zero key). The check catches
 // accidents, not adversaries: anyone able to write the dir can edit
 // the roster by hand and no in-binary check can prevent that.
 func ensureStashDir(ctx context.Context, dataDir string) error {
-	id, _, err := loadStashIdentity(ctx, dataDir, -1)
-	if err != nil || id.Private.IsZero() {
+	refuse := func() error {
 		return fmt.Errorf("%s is not a stash data dir: stash commands run where serve runs, on its --data dir", dataDir)
+	}
+
+	// Read-only gate first: a wrong dir must not gain a database
+	// file. A legacy stash dir still has its identity.json instead.
+	if _, err := os.Stat(filepath.Join(dataDir, "catbox.db")); err != nil {
+		if _, lerr := os.Stat(filepath.Join(dataDir, "identity.json")); lerr != nil {
+			return refuse()
+		}
+	}
+
+	st, err := openStore(dataDir)
+	if err != nil {
+		return refuse()
+	}
+
+	defer func() { _ = st.close() }()
+
+	id := new(tailcat.PrivateKey)
+	if err := st.loadKV("identity", id); err != nil || id.Private.IsZero() {
+		return refuse()
 	}
 
 	return nil
 }
 
-// removeMemberLocal is the stash-side remove: rewrite the roster on
-// disk and sweep the member's parked items. The running stash picks
-// the edit up on its next message (reloadRoster).
+// removeMemberLocal is the stash-side remove: delete the member's row
+// and sweep their parked items. The running stash sees the edit on its
+// next message — the database is the shared source of truth.
 func removeMemberLocal(ctx context.Context, dataDir, name string, log *slog.Logger) error {
 	if err := ensureStashDir(ctx, dataDir); err != nil {
 		return err
 	}
 
-	roster, err := loadRoster(rosterPath(dataDir))
+	st, err := openStore(dataDir)
 	if err != nil {
-		return fmt.Errorf("loading roster: %w", err)
+		return err
 	}
 
-	kept, ok := removeMember(roster, name)
-	if !ok {
+	defer func() { _ = st.close() }()
+
+	if err := st.deleteMember(name); errors.Is(err, errNoRow) {
 		return fmt.Errorf("unknown member %s", name)
+	} else if err != nil {
+		return fmt.Errorf("removing member: %w", err)
 	}
 
-	if err := saveRoster(rosterPath(dataDir), kept); err != nil {
-		return fmt.Errorf("saving roster: %w", err)
-	}
-
-	sp, err := openSpool(spoolDir(dataDir), log)
+	sp, err := openSpool(spoolDir(dataDir), log, st)
 	if err != nil {
 		return fmt.Errorf("opening spool: %w", err)
 	}
@@ -359,22 +309,27 @@ func removeMemberLocal(ctx context.Context, dataDir, name string, log *slog.Logg
 	return nil
 }
 
-// grantAdmin is the stash-side admin grant: rewrite the roster with
-// the member promoted. The running stash picks the edit up on its
-// next message (reloadRoster). Break-glass for meshes that predate
-// admins, and the recovery path for an admin-less roster. It reports
-// whether the roster changed: granting an existing admin is a no-op.
+// grantAdmin is the stash-side admin grant: promote the member's row.
+// The running stash sees the edit on its next message. Break-glass for
+// meshes that predate admins, and the recovery path for an admin-less
+// roster. It reports whether the roster changed: granting an existing
+// admin is a no-op.
 func grantAdmin(ctx context.Context, dataDir, name string) (bool, error) {
 	if err := ensureStashDir(ctx, dataDir); err != nil {
 		return false, err
 	}
 
-	roster, err := loadRoster(rosterPath(dataDir))
+	st, err := openStore(dataDir)
+	if err != nil {
+		return false, err
+	}
+
+	defer func() { _ = st.close() }()
+
+	roster, err := st.loadMembers()
 	if err != nil {
 		return false, fmt.Errorf("loading roster: %w", err)
 	}
-
-	found := false
 
 	for i := range roster {
 		if roster[i].Name != name {
@@ -386,42 +341,40 @@ func grantAdmin(ctx context.Context, dataDir, name string) (bool, error) {
 		}
 
 		roster[i].Admin = true
-		found = true
+
+		if err := st.updateMember(name, roster[i]); err != nil {
+			return false, fmt.Errorf("saving roster: %w", err)
+		}
+
+		return true, nil
 	}
 
-	if !found {
-		return false, fmt.Errorf("unknown member %s", name)
-	}
-
-	if err := saveRoster(rosterPath(dataDir), roster); err != nil {
-		return false, fmt.Errorf("saving roster: %w", err)
-	}
-
-	return true, nil
+	return false, fmt.Errorf("unknown member %s", name)
 }
 
 func (st *stash) lookupMember(k key.NodePublic) (m member, ok bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	members, err := st.store.loadMembers()
+	if err != nil {
+		st.log.Warn("loading roster", "err", err)
 
-	m, ok = memberByDialKey(st.roster, k)
+		return member{}, false
+	}
 
-	return m, ok
+	return memberByDialKey(members, k)
 }
 
 func (st *stash) members() []member {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	members, err := st.store.loadMembers()
+	if err != nil {
+		st.log.Warn("loading roster", "err", err)
 
-	return append([]member(nil), st.roster...)
+		return nil
+	}
+
+	return members
 }
 
 func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member, isMember bool, m msg) {
-	// The whole join is one roster read-modify-save-swap: concurrent
-	// joins serialize instead of overwriting each other.
-	st.rosterMu.Lock()
-	defer st.rosterMu.Unlock()
-
 	if isMember {
 		// Re-join refreshes the identity key and listener address; a
 		// different name is a rename. The wire key is taken without
@@ -447,26 +400,31 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 		}
 
 		if ident, kerr := parseNodeKey(m.Key); kerr == nil {
-			st.mu.Lock()
-			members := append([]member(nil), st.roster...)
-			st.mu.Unlock()
-
-			for i := range members {
-				if members[i].Name == cur.Name {
-					members[i].Name = newName
-					members[i].Key = ident
-					members[i].Addr = tailcat.Addr(m.Addr)
-				}
-			}
-
-			// Save before the swap: a failed save leaves memory
-			// holding what disk holds.
-			if err := st.swapRoster(members); err != nil {
-				st.log.Error("saving roster", "err", err)
+			members, lerr := st.store.loadMembers()
+			if lerr != nil {
+				st.log.Error("loading roster", "err", lerr)
 
 				_ = writeMsg(rwc, msg{Op: opJoined, Err: "saving the roster failed; join again"})
 
-				return // no retarget: the disk roster keeps the old name
+				return
+			}
+
+			for i := range members {
+				if members[i].Name != cur.Name {
+					continue
+				}
+
+				members[i].Name = newName
+				members[i].Key = ident
+				members[i].Addr = tailcat.Addr(m.Addr)
+
+				if err := st.store.updateMember(cur.Name, members[i]); err != nil {
+					st.log.Error("saving roster", "err", err)
+
+					_ = writeMsg(rwc, msg{Op: opJoined, Err: "saving the roster failed; join again"})
+
+					return // no retarget: the roster keeps the old name
+				}
 			}
 		}
 
@@ -501,26 +459,24 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 
 	// Admission: an empty roster bootstraps its admin — the first
 	// member ever joins without a code. Every join after that must
-	// present a live one-time invite an admin minted. The invite is
-	// burned only after the roster is saved: a failed save must not
-	// consume the member's only code. rosterMu keeps the empty-roster
-	// check and the append one sequence, so two concurrent first
-	// joins cannot both bootstrap as admin.
-	st.mu.Lock()
-	admin := len(st.roster) == 0
-	st.mu.Unlock()
-
-	if !admin && !st.liveInvite(m.Code) {
+	// present a live one-time invite an admin minted. joinMember runs
+	// the count, the invite check, the insert, and the burn in one
+	// immediate transaction: two concurrent first joins cannot both
+	// bootstrap, and a failed join never consumes the code.
+	admin, err := st.store.joinMember(member{Name: m.Name, Key: ident, DialKey: peer, Addr: tailcat.Addr(m.Addr), Joined: time.Now().Unix()}, m.Code)
+	if errors.Is(err, errNoInvite) {
 		_ = writeMsg(rwc, msg{Op: opJoined, Err: "join requires an invite code; ask an admin to run catbox invite"})
 
 		return
 	}
 
-	st.mu.Lock()
-	members := append(append([]member(nil), st.roster...), member{Name: m.Name, Key: ident, DialKey: peer, Addr: tailcat.Addr(m.Addr), Admin: admin, Joined: time.Now().Unix()})
-	st.mu.Unlock()
+	if errors.Is(err, errNameTaken) {
+		_ = writeMsg(rwc, msg{Op: opJoined, Err: "name already taken"})
 
-	if err := st.swapRoster(members); err != nil {
+		return
+	}
+
+	if err != nil {
 		st.log.Error("saving roster", "err", err)
 
 		_ = writeMsg(rwc, msg{Op: opJoined, Err: "saving the roster failed; join again"})
@@ -528,65 +484,16 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 		return
 	}
 
-	if !admin {
-		st.burnInvite(m.Code) // single use, now that the join is durable
-	}
-
 	st.log.Info("member joined", "name", m.Name, "admin", admin, "listening", m.Addr != "")
 
-	_ = writeMsg(rwc, msg{Op: opJoined, OK: true, Members: members})
+	_ = writeMsg(rwc, msg{Op: opJoined, OK: true, Members: st.members()})
 }
 
-// addInvite records a freshly minted code and persists the set.
+// addInvite records a freshly minted code.
 func (st *stash) addInvite(iv invite) {
-	st.mu.Lock()
-	st.invites = append(st.invites, iv)
-	invites := append([]invite(nil), st.invites...)
-	st.mu.Unlock()
-
-	if err := saveInvites(invitePath(st.dir), invites); err != nil {
+	if err := st.store.addInvite(iv); err != nil {
 		st.log.Error("saving invites", "err", err)
 	}
-}
-
-// liveInvite reports whether code matches an unexpired invite, without
-// consuming it. Callers hold rosterMu.
-func (st *stash) liveInvite(code string) bool {
-	if code == "" {
-		return false
-	}
-
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	for _, iv := range st.invites {
-		if iv.Code == code && iv.Expires > time.Now().Unix() {
-			return true
-		}
-	}
-
-	return false
-}
-
-// burnInvite removes a join code and persists the rest: single use.
-func (st *stash) burnInvite(code string) {
-	st.mu.Lock()
-
-	for i, iv := range st.invites {
-		if iv.Code == code && iv.Expires > time.Now().Unix() {
-			st.invites = slices.Delete(st.invites, i, i+1)
-			invites := append([]invite(nil), st.invites...)
-			st.mu.Unlock()
-
-			if err := saveInvites(invitePath(st.dir), invites); err != nil {
-				st.log.Error("saving invites", "err", err)
-			}
-
-			return
-		}
-	}
-
-	st.mu.Unlock()
 }
 
 // opInvite mints a one-time join code; admins only.
@@ -755,7 +662,7 @@ func (st *stash) opSend(rwc io.ReadWriteCloser, me member, m msg) {
 			am.SHA = done.SHA
 		}
 
-		if err := saveJSON(st.spool.metaPath(am.ID), am); err != nil {
+		if err := st.store.saveDeposit(am); err != nil {
 			st.log.Warn("deposit failed", "err", err)
 
 			_ = writeMsg(rwc, msg{Op: opDone, Err: "deposit failed: " + err.Error()})
@@ -893,18 +800,16 @@ func (st *stash) dedup(target, from, sha, keep string) {
 	}
 }
 
-// patchMeta rewrites one sidecar field.
+// patchMeta rewrites one deposit's meta.
 func (st *stash) patchMeta(id string, f func(*spoolMeta)) error {
-	path := st.spool.metaPath(id)
-
-	sm := spoolMeta{}
-	if err := loadJSON(path, &sm); err != nil {
+	sm, err := st.store.loadDeposit(id)
+	if err != nil {
 		return fmt.Errorf("loading meta %s: %w", id, err)
 	}
 
 	f(&sm)
 
-	return saveJSON(path, sm)
+	return st.store.saveDeposit(sm)
 }
 
 func (st *stash) opPending(rwc io.ReadWriteCloser, me member) {
@@ -1039,9 +944,6 @@ func (st *stash) opDismiss(rwc io.ReadWriteCloser, me member, m msg) {
 // items go with them. An admin-less mesh (the last admin resets) is
 // recovered by catbox admin --data DIR on the stash.
 func (st *stash) opRemove(rwc io.ReadWriteCloser, me member, m msg) {
-	st.rosterMu.Lock()
-	defer st.rosterMu.Unlock()
-
 	target := me.Name
 
 	if m.Target != "" && m.Target != me.Name {
@@ -1060,14 +962,13 @@ func (st *stash) opRemove(rwc io.ReadWriteCloser, me member, m msg) {
 		target = m.Target
 	}
 
-	kept, ok := removeMember(st.members(), target)
-	if !ok {
+	if _, ok := memberByName(st.members(), target); !ok {
 		_ = writeMsg(rwc, msg{Op: opAcked, Err: "unknown member " + target})
 
 		return
 	}
 
-	if err := st.swapRoster(kept); err != nil {
+	if err := st.store.deleteMember(target); err != nil {
 		st.log.Error("saving roster", "err", err)
 
 		_ = writeMsg(rwc, msg{Op: opAcked, Err: "saving the roster failed; remove again"})

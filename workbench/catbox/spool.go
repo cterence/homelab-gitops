@@ -1,13 +1,13 @@
 package main
 
-// The stash's spool: sealed blobs plus JSON sidecars, written
-// atomically, swept by TTL, capped by total bytes.
+// The stash's spool: sealed blobs and bodies as files, their metadata
+// in the store, swept by TTL, capped by total bytes.
 
 import (
 	"bufio"
-	"cmp"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,10 +40,11 @@ type spoolMeta struct {
 type spool struct {
 	dir    string
 	log    *slog.Logger
+	store  *store
 	putMu  sync.Map // partial path → *sync.Mutex: same-content deposits serialize
 	active sync.Map // partial path → *depositClaim: the deposit writing it; the newest evicts
 
-	// mu serializes metadata operations: sidecar creation in put and
+	// mu serializes metadata operations: deposit creation in put and
 	// attach must never race body reclamation in delete and
 	// sweepBodies. It is never held across network streaming.
 	mu    sync.Mutex
@@ -190,12 +191,12 @@ func (b *budgetWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func openSpool(dir string, log *slog.Logger) (*spool, error) {
+func openSpool(dir string, log *slog.Logger, st *store) (*spool, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 
-	return &spool{dir: dir, log: log, holds: map[string]int{}}, nil
+	return &spool{dir: dir, log: log, store: st, holds: map[string]int{}}, nil
 }
 
 func newID() string {
@@ -227,8 +228,17 @@ func validID(id string) bool {
 // sealed frames without any header, shared by every target the file
 // was sent to. Member names are validated lowercase slugs, so they
 // are safe in a filename.
+func spoolBodyName(from, shaHex string, plain int64) string {
+	short := shaHex
+	if len(short) > 12 {
+		short = short[:12]
+	}
+
+	return fmt.Sprintf("b-%s-%s-%d.body", from, short, plain)
+}
+
 func spoolBodyPath(dir, from, shaHex string, plain int64) string {
-	return filepath.Join(dir, fmt.Sprintf("b-%s-%s-%d.body", from, shaHex[:12], plain))
+	return filepath.Join(dir, spoolBodyName(from, shaHex, plain))
 }
 
 // spoolPartialPath names a deposit partial. The -b marker separates
@@ -322,7 +332,7 @@ func (s *spool) put(src io.Reader, m spoolMeta, maxBytes, have int64) (spoolMeta
 
 		err = os.Rename(tmp.Name(), blob)
 		if err == nil {
-			err = saveJSON(s.metaPath(m.ID), m)
+			err = s.store.saveDeposit(m)
 		}
 		s.mu.Unlock()
 
@@ -420,7 +430,7 @@ func (s *spool) put(src io.Reader, m spoolMeta, maxBytes, have int64) (spoolMeta
 		return m, fmt.Errorf("spooling %s: %w", body, err)
 	}
 
-	err = saveJSON(s.metaPath(m.ID), m)
+	err = s.store.saveDeposit(m)
 	s.mu.Unlock()
 
 	return m, err
@@ -478,33 +488,25 @@ func (s *spool) releaseAttach(m spoolMeta) {
 }
 
 func (s *spool) blobPath(id string) string { return filepath.Join(s.dir, id+".blob") }
-func (s *spool) metaPath(id string) string { return filepath.Join(s.dir, id+".json") }
 
-// items returns all metas, oldest first.
+// items returns all deposit metas, oldest first. A corrupt row is
+// reclaimed with its blob, like the old unreadable sidecar was.
 func (s *spool) items() ([]spoolMeta, error) {
-	entries, err := os.ReadDir(s.dir)
+	rows, err := s.store.depositRows()
 	if err != nil {
-		return nil, fmt.Errorf("reading spool: %w", err)
+		return nil, err
 	}
 
 	var metas []spoolMeta
 
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) != ".json" {
-			continue
-		}
-
+	for _, r := range rows {
 		m := spoolMeta{}
-		if err := loadJSON(s.metaPath(trimExt(e.Name())), &m); err != nil {
-			// Unreadable sidecars can never be pulled or swept: reclaim.
-			// Their names need not be valid ids, so this bypasses
-			// delete's id check and removes the files directly.
-			id := trimExt(e.Name())
-			s.log.Warn("unreadable sidecar, reclaiming", "id", id, "err", err)
+		if err := json.Unmarshal([]byte(r.meta), &m); err != nil {
+			s.log.Warn("unreadable deposit meta, reclaiming", "id", r.id, "err", err)
 
 			s.mu.Lock()
-			_ = os.Remove(s.metaPath(id))
-			_ = os.Remove(s.blobPath(id))
+			_ = s.store.deleteDeposit(r.id)
+			_ = os.Remove(s.blobPath(r.id))
 			s.mu.Unlock()
 
 			continue
@@ -512,13 +514,9 @@ func (s *spool) items() ([]spoolMeta, error) {
 
 		metas = append(metas, m)
 	}
-	// Order by deposit time so pulls are deterministic.
-	slices.SortStableFunc(metas, func(a, b spoolMeta) int { return cmp.Compare(a.At, b.At) })
 
 	return metas, nil
 }
-
-func trimExt(name string) string { return name[:len(name)-len(filepath.Ext(name))] }
 
 // open returns the meta and backing file for id: the shared body for
 // headerless entries, the entry's own blob otherwise.
@@ -527,8 +525,8 @@ func (s *spool) open(id string) (spoolMeta, *os.File, error) {
 		return spoolMeta{}, nil, fmt.Errorf("spool meta %s: bad id", id)
 	}
 
-	m := spoolMeta{}
-	if err := loadJSON(s.metaPath(id), &m); err != nil {
+	m, err := s.store.loadDeposit(id)
+	if err != nil {
 		return m, nil, fmt.Errorf("spool meta %s: %w", id, err)
 	}
 
@@ -545,39 +543,7 @@ func (s *spool) open(id string) (spoolMeta, *os.File, error) {
 	return m, f, nil
 }
 
-// bodyInUse reports whether a shared body is still needed: a sidecar
-// references it, or an attach is creating one. Caller holds mu.
-func (s *spool) bodyInUse(body string) bool {
-	if s.holds[body] > 0 {
-		return true
-	}
-
-	base := filepath.Base(body)
-
-	des, err := os.ReadDir(s.dir)
-	if err != nil {
-		return true // unreadable spool: leak beats deleting a delivery
-	}
-
-	for _, de := range des {
-		if filepath.Ext(de.Name()) != ".json" {
-			continue
-		}
-
-		var m spoolMeta
-		if loadJSON(filepath.Join(s.dir, de.Name()), &m) != nil {
-			continue // unreadable sidecar: assume it references the body
-		}
-
-		if m.Header != nil && filepath.Base(spoolBodyPath(s.dir, m.From, m.SHA, m.Plain)) == base {
-			return true
-		}
-	}
-
-	return false
-}
-
-// delete removes one entry; missing files are not an error. A shared
+// delete removes one entry; a missing row is not an error. A shared
 // body is reclaimed only when the deleted meta was its last.
 func (s *spool) delete(id string) error {
 	if !validID(id) {
@@ -587,10 +553,9 @@ func (s *spool) delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	m := spoolMeta{}
-	_ = loadJSON(s.metaPath(id), &m)
+	m, _ := s.store.loadDeposit(id)
 
-	if err := os.Remove(s.metaPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.store.deleteDeposit(id); err != nil {
 		return err
 	}
 
@@ -604,7 +569,16 @@ func (s *spool) delete(id string) error {
 	}
 
 	body := spoolBodyPath(s.dir, m.From, m.SHA, m.Plain)
-	if s.bodyInUse(body) {
+	if s.holds[body] > 0 {
+		return nil
+	}
+
+	inUse, err := s.store.depositBodyInUse(m.From, m.SHA, m.Plain)
+	if err != nil {
+		return err
+	}
+
+	if inUse {
 		return nil
 	}
 
@@ -636,9 +610,9 @@ func (s *spool) usage() (int64, error) {
 	return total, nil
 }
 
-// sweep deletes entries older than ttl, then reclaims bodies no
-// meta references — a crash between a body's rename and its sidecar
-// otherwise leaks the spool's biggest files.
+// sweep deletes deposits older than ttl, then reclaims bodies no
+// deposit references — a crash between a body's rename and its meta
+// save otherwise leaks the spool's biggest files.
 func (s *spool) sweep(ttl time.Duration) error {
 	metas, err := s.items()
 	if err != nil {
@@ -647,15 +621,13 @@ func (s *spool) sweep(ttl time.Duration) error {
 
 	cutoff := time.Now().Add(-ttl).Unix()
 
-	// Expired sidecars go in one pass; sweepBodies reclaims the
-	// shared bodies once at the end instead of rescanning per entry.
 	s.mu.Lock()
 	for _, m := range metas {
 		if m.At >= cutoff {
 			continue
 		}
 
-		_ = os.Remove(s.metaPath(m.ID))
+		_ = s.store.deleteDeposit(m.ID)
 
 		if m.Header == nil {
 			_ = os.Remove(s.blobPath(m.ID)) // legacy per-entry blob
@@ -666,10 +638,28 @@ func (s *spool) sweep(ttl time.Duration) error {
 	return s.sweepBodies()
 }
 
-// sweepBodies removes shared bodies nothing references.
+// sweepBodies removes shared bodies no deposit references and no
+// attach holds. Items load before the lock: items reclaims corrupt
+// rows under mu, and mu is not reentrant.
 func (s *spool) sweepBodies() error {
+	metas, err := s.items()
+	if err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	referenced := make(map[string]bool, len(metas)+len(s.holds))
+	for body := range s.holds {
+		referenced[filepath.Base(body)] = true
+	}
+
+	for _, m := range metas {
+		if m.Header != nil {
+			referenced[spoolBodyName(m.From, m.SHA, m.Plain)] = true
+		}
+	}
 
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -677,16 +667,11 @@ func (s *spool) sweepBodies() error {
 	}
 
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".body") {
+		if !strings.HasSuffix(e.Name(), ".body") || referenced[e.Name()] {
 			continue
 		}
 
-		body := filepath.Join(s.dir, e.Name())
-		if s.bodyInUse(body) {
-			continue
-		}
-
-		_ = os.Remove(body)
+		_ = os.Remove(filepath.Join(s.dir, e.Name()))
 	}
 
 	return nil

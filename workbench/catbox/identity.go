@@ -76,39 +76,59 @@ func loadPeerID(name string, stash tailcat.Addr) (*peerID, bool, error) {
 		return nil, false, err
 	}
 
-	path := filepath.Join(dir, "identity.json")
-	if b, err := os.ReadFile(path); err == nil {
-		id := new(peerID)
-		if err := json.Unmarshal(b, id); err != nil {
-			return nil, false, fmt.Errorf("parsing %s: %w", path, err)
-		}
+	st, err := openStore(dir)
+	if err != nil {
+		return nil, false, err
+	}
 
+	defer func() { _ = st.close() }()
+
+	id := new(peerID)
+	if err := st.loadKV("identity", id); err == nil {
 		if id.DialKey.IsZero() {
 			id.DialKey = key.NewNode()
-			if err := saveJSON(path, id); err != nil {
+			if err := st.saveKV("identity", id); err != nil {
 				return nil, false, err
 			}
 		}
 
 		return id, false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("reading %s: %w", path, err)
+	} else if !errors.Is(err, errNoRow) {
+		return nil, false, fmt.Errorf("reading identity: %w", err)
 	}
 
 	if name == "" {
-		return nil, false, fmt.Errorf("no identity in %s; run join with --name", path)
+		return nil, false, fmt.Errorf("no identity in %s; run join with --name", filepath.Join(dir, "catbox.db"))
 	}
 
 	if !validName(name) {
 		return nil, false, fmt.Errorf("invalid member name %q: use a lowercase slug", name)
 	}
 
-	id := &peerID{Name: name, Key: key.NewNode(), DialKey: key.NewNode(), StashAddr: stash}
-	if err := saveJSON(path, id); err != nil {
+	id = &peerID{Name: name, Key: key.NewNode(), DialKey: key.NewNode(), StashAddr: stash}
+	if err := st.saveKV("identity", id); err != nil {
 		return nil, false, err
 	}
 
 	return id, true, nil
+}
+
+// savePeerID persists the peer identity; the rename command rewrites
+// it after the stash accepted the new name.
+func savePeerID(id *peerID) error {
+	dir, err := peerDir()
+	if err != nil {
+		return err
+	}
+
+	st, err := openStore(dir)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = st.close() }()
+
+	return st.saveKV("identity", id)
 }
 
 // resolveStash embeds the DERP relay details in a stash address so
@@ -136,19 +156,23 @@ type stashAddrCache struct {
 // resolvedStash returns the stash address with its DERP relay
 // embedded: the cached resolution when it matches the raw address,
 // else a fresh one, cached. The raw address stays the source of
-// truth in identity.json, so a stale cache is always recoverable.
+// truth in the identity row, so a stale cache is always recoverable.
 func resolvedStash(ctx context.Context, raw tailcat.Addr) tailcat.Addr {
 	dir, err := peerDir()
 	if err != nil {
 		return raw
 	}
 
-	path := filepath.Join(dir, "stash-resolved.json")
-	if b, err := os.ReadFile(path); err == nil {
-		var c stashAddrCache
-		if json.Unmarshal(b, &c) == nil && c.Raw == raw && c.Resolved != "" {
-			return c.Resolved
-		}
+	st, err := openStore(dir)
+	if err != nil {
+		return raw
+	}
+
+	defer func() { _ = st.close() }()
+
+	var c stashAddrCache
+	if err := st.loadKV("stash-resolved", &c); err == nil && c.Raw == raw && c.Resolved != "" {
+		return c.Resolved
 	}
 
 	ra := resolveStash(ctx, raw)
@@ -156,7 +180,7 @@ func resolvedStash(ctx context.Context, raw tailcat.Addr) tailcat.Addr {
 		return raw // unresolved: the dial fetches the map itself
 	}
 
-	_ = saveJSON(path, stashAddrCache{Raw: raw, Resolved: ra}) // cache only
+	_ = st.saveKV("stash-resolved", stashAddrCache{Raw: raw, Resolved: ra}) // cache only
 
 	return ra
 }
@@ -170,7 +194,14 @@ func unresolveStash() {
 		return
 	}
 
-	_ = os.Remove(filepath.Join(dir, "stash-resolved.json"))
+	st, err := openStore(dir)
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = st.close() }()
+
+	_ = st.deleteKV("stash-resolved")
 }
 
 // resetPeer deletes the local identity and roster cache: the device
@@ -182,7 +213,9 @@ func resetPeer() error {
 		return err
 	}
 
-	for _, name := range []string{"identity.json", "roster.json", "stash-resolved.json"} {
+	// The database and the pre-migration JSON files both go: a
+	// surviving legacy file would re-import on the next command.
+	for _, name := range []string{"catbox.db", "catbox.db-wal", "catbox.db-shm", "identity.json", "roster.json", "stash-resolved.json"} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing %s: %w", name, err)
 		}
@@ -195,23 +228,25 @@ func resetPeer() error {
 // use. Region 0 probes the DERP map once; the choice is baked in so the
 // tailcat address never changes. A negative region never creates.
 func loadStashIdentity(ctx context.Context, dataDir string, region int64) (*tailcat.PrivateKey, bool, error) {
-	path := filepath.Join(dataDir, "identity.json")
-	if b, err := os.ReadFile(path); err == nil {
-		id := new(tailcat.PrivateKey)
-		if err := json.Unmarshal(b, id); err != nil {
-			return nil, false, fmt.Errorf("parsing %s: %w", path, err)
-		}
+	st, err := openStore(dataDir)
+	if err != nil {
+		return nil, false, err
+	}
 
+	defer func() { _ = st.close() }()
+
+	id := new(tailcat.PrivateKey)
+	if err := st.loadKV("identity", id); err == nil {
 		return id, false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("reading %s: %w", path, err)
+	} else if !errors.Is(err, errNoRow) {
+		return nil, false, fmt.Errorf("reading identity: %w", err)
 	}
 
 	if region < 0 {
-		return nil, false, fmt.Errorf("no identity in %s; run serve once first", path)
+		return nil, false, fmt.Errorf("no identity in %s; run serve once first", filepath.Join(dataDir, "catbox.db"))
 	}
 
-	id := tailcat.NewPrivateKey()
+	created := tailcat.NewPrivateKey()
 
 	if region == 0 {
 		picked, perr := pickRegion(ctx)
@@ -222,12 +257,12 @@ func loadStashIdentity(ctx context.Context, dataDir string, region int64) (*tail
 		region = picked
 	}
 
-	id.Public.RegionID = tailcfg.DERPRegionID(region)
-	if err := saveJSON(path, id); err != nil {
+	created.Public.RegionID = tailcfg.DERPRegionID(region)
+	if err := st.saveKV("identity", created); err != nil {
 		return nil, false, err
 	}
 
-	return id, true, nil
+	return created, true, nil
 }
 
 func pickRegion(ctx context.Context) (int64, error) {

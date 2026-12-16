@@ -11,9 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
 	"time"
 )
 
@@ -66,31 +63,6 @@ func parseInviteArg(s string) (inviteJSON, error) {
 	return iv, nil
 }
 
-func invitePath(dir string) string { return filepath.Join(dir, "invites.json") }
-
-// loadInvites reads live invite codes; a missing file is no invites,
-// and expired codes are pruned on load.
-func loadInvites(path string) ([]invite, error) {
-	var invites []invite
-	if err := loadJSON(path, &invites); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-
-		return nil, err
-	}
-
-	return pruneInvites(invites, time.Now().Unix()), nil
-}
-
-// pruneInvites drops expired codes.
-func pruneInvites(invites []invite, now int64) []invite {
-	return slices.DeleteFunc(invites, func(iv invite) bool { return iv.Expires <= now })
-}
-
-func saveInvites(path string, invites []invite) error { return saveJSON(path, invites) }
-
-// mintInvite generates a fresh code valid for inviteTTL.
 func mintInvite(now time.Time) (invite, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {

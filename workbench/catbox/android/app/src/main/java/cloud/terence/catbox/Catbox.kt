@@ -2,6 +2,7 @@ package cloud.terence.catbox
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.provider.MediaStore
 import org.json.JSONObject
@@ -148,22 +149,45 @@ object Catbox {
         lines.any { it.contains("run join with --name") }
 
     /**
-     * Member names from the roster cache the binary maintains —
-     * available even when the stash is unreachable.
+     * Member names from the roster cache the binary maintains in its
+     * SQLite database — available even when the stash is unreachable.
      */
-    fun cachedMembers(context: Context): List<String> = readCache(context, "roster.json")?.let { text ->
-        try {
-            val arr = org.json.JSONArray(text)
-            (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
-        } catch (_: Exception) {
-            null
+    fun cachedMembers(context: Context): List<String> = withDb(context) { db ->
+        val names = mutableListOf<String>()
+        db.rawQuery("SELECT name FROM members ORDER BY rowid", null).use { c ->
+            while (c.moveToNext()) names.add(c.getString(0))
         }
+        names
     } ?: emptyList()
 
-    /** This device's member name from its identity. */
-    fun cachedName(context: Context): String? = readCache(context, "identity.json")?.let { text ->
-        try {
-            org.json.JSONObject(text).getString("name")
+    /** This device's member name from its identity row. */
+    fun cachedName(context: Context): String? = withDb(context) { db ->
+        db.rawQuery("SELECT value FROM kv WHERE key = 'identity'", null).use { c ->
+            if (!c.moveToFirst()) return@withDb null
+            try {
+                JSONObject(c.getString(0)).getString("name")
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Runs block against the binary's catbox.db, or returns null when
+     * the database is absent or unreadable (a cache miss either way).
+     * Opened read-write so WAL reading needs no recovery rights; the
+     * app never writes.
+     */
+    private fun <T> withDb(context: Context, block: (SQLiteDatabase) -> T): T? {
+        val file = File(home(context), ".config/catbox/catbox.db")
+        if (!file.isFile) return null
+        return try {
+            val db = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+            try {
+                block(db)
+            } finally {
+                db.close()
+            }
         } catch (_: Exception) {
             null
         }
@@ -185,12 +209,6 @@ object Catbox {
         return out.toString().lineSequence()
             .filter { it.isNotBlank() && !it.startsWith("time=") }
             .lastOrNull() ?: "invite failed"
-    }
-
-    private fun readCache(context: Context, name: String): String? = try {
-        File(home(context), ".config/catbox/$name").takeIf { it.isFile }?.readText()
-    } catch (_: Exception) {
-        null
     }
 
     /**

@@ -153,9 +153,7 @@ func ensureListenerIdentity(ctx context.Context, id *peerID) error {
 		id.Region = region
 	}
 
-	path := filepath.Join(peerConfigDir(), "identity.json")
-
-	return saveJSON(path, id)
+	return savePeerID(id)
 }
 
 func regionOf(id *peerID) tailcfg.DERPRegionID { return tailcfg.DERPRegionID(id.Region) }
@@ -163,10 +161,7 @@ func regionOf(id *peerID) tailcfg.DERPRegionID { return tailcfg.DERPRegionID(id.
 // senderName resolves a sender identity key to a member name from the
 // roster cache, or "unknown" when the cache predates the sender.
 func senderName(sender key.NodePublic) string {
-	roster, err := loadRoster(rosterPath(peerConfigDir()))
-	if err != nil {
-		return "unknown"
-	}
+	roster := cachedRoster()
 
 	if m, ok := memberByIdentityKey(roster, sender); ok {
 		return m.Name
@@ -304,7 +299,7 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 	}()
 
 	// The roster is the announce's and the sender check's name source.
-	members, _ := loadRoster(rosterPath(peerConfigDir()))
+	members := cachedRoster()
 
 	// The connection's peer key, when the engine knows one: it is a
 	// dial key, so the roster resolves it for the announce, the live

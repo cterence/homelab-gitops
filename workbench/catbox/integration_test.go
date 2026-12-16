@@ -878,27 +878,26 @@ func assertFile(t *testing.T, n *node, name, srcPath string) {
 	}
 }
 
-// assertSpoolLen pins the stash's held-item count (one .json meta
+// assertSpoolLen pins the stash's held-item count (one deposits row
 // per item): deposits and post-ack deletions happen before the
 // client's reply, so the count is settled by the return.
 func assertSpoolLen(t *testing.T, n *node, want int) {
 	t.Helper()
 
-	des, err := os.ReadDir(filepath.Join(n.dir, "spool"))
+	st, err := openStore(n.dir)
 	if err != nil {
-		t.Fatalf("reading spool: %v", err)
+		t.Fatalf("opening stash store: %v", err)
 	}
 
-	count := 0
+	defer func() { _ = st.close() }()
 
-	for _, d := range des {
-		if strings.HasSuffix(d.Name(), ".json") {
-			count++
-		}
+	rows, err := st.depositRows()
+	if err != nil {
+		t.Fatalf("reading deposits: %v", err)
 	}
 
-	if count != want {
-		t.Fatalf("spool holds %d items, want %d", count, want)
+	if len(rows) != want {
+		t.Fatalf("spool holds %d items, want %d", len(rows), want)
 	}
 }
 
