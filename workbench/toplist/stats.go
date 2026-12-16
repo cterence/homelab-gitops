@@ -25,6 +25,10 @@ type TopTrack struct {
 	Album   string
 	AlbumID int
 	Plays   int
+	// JfID is the Jellyfin item ID when the source is Jellyfin itself.
+	// When set, the pool refresh fetches the item directly instead of
+	// searching by text, so two tracks named the same resolve correctly.
+	JfID string
 	// Reason is set on a report row only: "duplicate" means the entry resolved
 	// to an item the pool already holds.
 	Reason string
@@ -208,7 +212,7 @@ func topJellyfin(ctx context.Context, jf *jfClient, limit int) ([]TopTrack, erro
 
 	out := make([]TopTrack, 0, len(items))
 	for _, i := range items {
-		t := TopTrack{Title: i.Name, Artist: i.artist(), Album: i.Album}
+		t := TopTrack{Title: i.Name, Artist: i.artist(), Album: i.Album, JfID: i.ID}
 		if i.UserData != nil {
 			t.Plays = i.UserData.PlayCount
 		}

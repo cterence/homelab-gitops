@@ -15,8 +15,8 @@ data:
     dump() {
       src=$1
       if [ ! -f "$src" ]; then
-        echo "missing, skipped: $src"
-        return 0
+        echo "missing required source: $src" >&2
+        return 1
       fi
       name=$(basename "$src")
       name=${name%.sqlite}
@@ -25,23 +25,23 @@ data:
       rm -f "$tmp"
       if ! source_pages=$(sqlite3 -readonly "$src" 'PRAGMA page_count;' 2>/dev/null); then
         echo "cannot read $src, refusing to dump it" >&2
-        exit 1
+        return 1
       fi
       sqlite3 -readonly -cmd '.timeout 30000' "$src" ".backup '$tmp'" || true
       if [ ! -s "$tmp" ]; then
         echo "dump of $src is empty" >&2
         rm -f "$tmp"
-        exit 1
+        return 1
       fi
       if [ "$(sqlite3 "$tmp" 'PRAGMA integrity_check;' 2>/dev/null || echo failed)" != "ok" ]; then
         echo "dump of $src failed its integrity check" >&2
         rm -f "$tmp"
-        exit 1
+        return 1
       fi
       if [ "$source_pages" -gt 1 ] && [ "$(sqlite3 "$tmp" 'PRAGMA page_count;')" -le 1 ]; then
         echo "dump of $src is empty but its source is not" >&2
         rm -f "$tmp"
-        exit 1
+        return 1
       fi
       mv "$tmp" "$out/$name-$(date +%Y%m%dT%H%M%S).db"
       echo "dumped: $src"
@@ -50,5 +50,8 @@ data:
     dump {{ . | quote }}
     {{- end }}
 
+    # Only prune old copies when every dump succeeded. A missing source
+    # must not cause the last usable dump to expire while the job
+    # reports success.
     find "$out" -type f -name '*.db' -mtime +3 -delete
 {{- end }}

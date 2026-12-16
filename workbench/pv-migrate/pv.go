@@ -55,21 +55,35 @@ func validatePVState(phase corev1.PersistentVolumePhase,
 var errDestNameMismatch = errors.New("dest PVC name does not match the source PV's previous consumer " +
 	"(claimRef name); pass --allow-dest-mismatch to proceed anyway")
 
+// originalClaimAnnotation records the PV's claimRef name before the first
+// migration attempt clears it. A failed run can leave the claimRef pointing
+// at the temporary PVC; on retry the annotation preserves the original name
+// so validateDestName still compares against the right value.
+const originalClaimAnnotation = "pv-migrate/original-claim-name"
+
 // validateDestName checks that the dest PVC name matches the source PV's
-// previous claimRef name. This catches accidental mismatches when copying
+// original claimRef name. This catches accidental mismatches when copying
 // flag values between runs. When the PV has no claimRef (never bound) or the
 // names match, it returns nil. allowMismatch bypasses the check.
-func validateDestName(claimRef *corev1.ObjectReference, destPVC string, allowMismatch bool) error {
+//
+// The original name is read from the annotation when present: a failed
+// first attempt may have left the claimRef pointing at the temporary PVC.
+func validateDestName(pv *corev1.PersistentVolume, destPVC string, allowMismatch bool) error {
 	if allowMismatch {
 		return nil
 	}
 
-	if claimRef == nil || claimRef.Name == "" {
+	original := pv.Annotations[originalClaimAnnotation]
+	if original == "" && pv.Spec.ClaimRef != nil {
+		original = pv.Spec.ClaimRef.Name
+	}
+
+	if original == "" {
 		return nil // PV never bound, nothing to compare
 	}
 
-	if claimRef.Name != destPVC {
-		return fmt.Errorf("%w: dest=%q, claimRef=%q", errDestNameMismatch, destPVC, claimRef.Name)
+	if original != destPVC {
+		return fmt.Errorf("%w: dest=%q, claimRef=%q", errDestNameMismatch, destPVC, original)
 	}
 
 	return nil

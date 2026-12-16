@@ -117,17 +117,10 @@ loki:
                       Do NOT delete blobs. Velero retries every ~10-15m; wait for a Succeeded run and
                       check backups taken meanwhile: kubectl get backups.velero.io -n velero | grep -v Completed.
                       Only if the index blob is corrupt (error loading index blob persists while B2 is
-                      reachable) use the kopia runbook (replace NS and BLOB): kubectl logs -n velero
-                      deploy/velero | grep 'error loading index blob' to find BLOB. aws s3 --endpoint-url
-                      https://s3.eu-central-003.backblazeb2.com rm s3://velero-backup-tch/v2/kopia/NS/BLOB
-                      (creds from: kubectl get secret -n velero backblaze-credentials -o jsonpath='{.data.config}'
-                      | base64 -d). kopia repo connect s3 --bucket=velero-backup-tch --prefix=v2/kopia/NS/
-                      --endpoint=s3.eu-central-003.backblazeb2.com --password='$(kubectl get secret -n velero
-                      velero-repo-credentials -o jsonpath="{.data.repository-password}" | base64 -d)'.
-                      kopia blob delete --dangerous-commands=enabled BLOB. kopia maintenance run --force.
-                      kopia repo disconnect. kubectl patch backuprepository -n velero REPO --type merge
-                      -p '{"status":{"lastMaintenanceTime":null}}'. Verify: kubectl get backuprepository
-                      -n velero REPO -o jsonpath='{.status.recentMaintenance}'.
+                      reachable) follow the runbook at
+                      docs/runbooks/velero-kopia-maintenance-loop.md. Confirm the active repository
+                      prefix (v1/kopia/) before any repair: kubectl get backupstoragelocation -n velero
+                      -o jsonpath='{.items[*].spec.config.prefix}'.
 
   ingester:
     replicas: 0

@@ -518,6 +518,58 @@ func (s *spool) items() ([]spoolMeta, error) {
 	return metas, nil
 }
 
+// itemsReadOnly returns all deposit metas without taking s.mu. Corrupt
+// rows are skipped (not reclaimed) so the caller can hold s.mu across
+// the read and a subsequent directory scan without deadlocking. Used
+// by sweep and sweepBodies where the metadata read and the file
+// deletion must be atomic against concurrent deposits.
+func (s *spool) itemsReadOnly() ([]spoolMeta, error) {
+	rows, err := s.store.depositRows()
+	if err != nil {
+		return nil, err
+	}
+
+	var metas []spoolMeta
+
+	for _, r := range rows {
+		m := spoolMeta{}
+		if err := json.Unmarshal([]byte(r.meta), &m); err != nil {
+			s.log.Warn("unreadable deposit meta, skipping", "id", r.id, "err", err)
+
+			continue
+		}
+
+		metas = append(metas, m)
+	}
+
+	return metas, nil
+}
+
+// itemsBySHA returns only deposit metas whose content hash matches
+// sha, oldest first. Used by parkedFor and dedup so a duplicate check
+// does not decode every row in the queue.
+func (s *spool) itemsBySHA(sha string) ([]spoolMeta, error) {
+	rows, err := s.store.depositRowsBySHA(sha)
+	if err != nil {
+		return nil, err
+	}
+
+	var metas []spoolMeta
+
+	for _, r := range rows {
+		m := spoolMeta{}
+		if err := json.Unmarshal([]byte(r.meta), &m); err != nil {
+			s.log.Warn("unreadable deposit meta, skipping", "id", r.id, "err", err)
+
+			continue
+		}
+
+		metas = append(metas, m)
+	}
+
+	return metas, nil
+}
+
 // open returns the meta and backing file for id: the shared body for
 // headerless entries, the entry's own blob otherwise.
 func (s *spool) open(id string) (spoolMeta, *os.File, error) {
@@ -612,16 +664,21 @@ func (s *spool) usage() (int64, error) {
 
 // sweep deletes deposits older than ttl, then reclaims bodies no
 // deposit references — a crash between a body's rename and its meta
-// save otherwise leaks the spool's biggest files.
+// save otherwise leaks the spool's biggest files. The metadata read
+// and the deletion happen under the same lock so a deposit that
+// completes between the read and the scan is never reclaimed.
 func (s *spool) sweep(ttl time.Duration) error {
-	metas, err := s.items()
-	if err != nil {
-		return err
-	}
-
 	cutoff := time.Now().Add(-ttl).Unix()
 
 	s.mu.Lock()
+
+	metas, err := s.itemsReadOnly()
+	if err != nil {
+		s.mu.Unlock()
+
+		return err
+	}
+
 	for _, m := range metas {
 		if m.At >= cutoff {
 			continue
@@ -639,16 +696,17 @@ func (s *spool) sweep(ttl time.Duration) error {
 }
 
 // sweepBodies removes shared bodies no deposit references and no
-// attach holds. Items load before the lock: items reclaims corrupt
-// rows under mu, and mu is not reentrant.
+// attach holds. The metadata read and the directory scan happen under
+// the same lock so a body parked between the read and the scan is
+// never reclaimed.
 func (s *spool) sweepBodies() error {
-	metas, err := s.items()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	metas, err := s.itemsReadOnly()
 	if err != nil {
 		return err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	referenced := make(map[string]bool, len(metas)+len(s.holds))
 	for body := range s.holds {

@@ -525,8 +525,10 @@ func reconcile(ctx context.Context, opts options) error {
 				}
 			}
 		case !r.Mirror:
-			fmt.Printf("error: %s exists but is not a mirror; refusing to convert it\n", key)
-			continue
+			// A name conflict must stop the reconcile before the prune
+			// phase: continuing would delete the old mirror while its
+			// replacement was never created.
+			return fmt.Errorf("%s exists but is not a mirror; refusing to convert it", key)
 		default:
 			if !needsUpdate(m, r) {
 				continue

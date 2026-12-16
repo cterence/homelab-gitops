@@ -7,7 +7,7 @@ import (
 	"log/slog"
 )
 
-func Run(ctx context.Context, c *Config) error {
+func Run(ctx context.Context, c *Config) (retErr error) {
 	err := c.checkConfig()
 	if err != nil {
 		return fmt.Errorf("invalid config: %w", err)
@@ -26,6 +26,21 @@ func Run(ctx context.Context, c *Config) error {
 
 	c.handleInterrupts(ctx)
 
+	// The deletion record (CSV) must be written on success and on error:
+	// deletions that already happened are irreversible on Last.fm, and the
+	// operator needs the list to review or reverse them. Defer finishRun
+	// so it runs even when a later step fails. Both the scan error and any
+	// export error are preserved.
+	defer func() {
+		if ferr := finishRun(ctx, c); ferr != nil {
+			if retErr == nil {
+				retErr = fmt.Errorf("failed to finish run: %w", ferr)
+			} else {
+				slog.Error("failed to finish run", "error", ferr)
+			}
+		}
+	}()
+
 	err = login(c.taskCtx, c)
 	if err != nil {
 		return fmt.Errorf("failed to login to Last.fm: %w", err)
@@ -43,7 +58,9 @@ func Run(ctx context.Context, c *Config) error {
 
 	userTrackDurations, err := getUserTrackDurations(c.DataDir)
 	if err != nil {
-		return fmt.Errorf("failed to get user track durations: %w", err)
+		slog.Warn("failed to get user track durations, continuing without them", "error", err)
+
+		userTrackDurations = make(durationByTrackByArtist, 0)
 	}
 
 	c.unknownTrackDurations = make(durationByTrackByArtist, 0)
@@ -54,11 +71,6 @@ func Run(ctx context.Context, c *Config) error {
 	}
 
 	slog.Info("Processing complete!")
-
-	if err := finishRun(ctx, c); err != nil {
-		return fmt.Errorf("failed to finish run: %w", err)
-	}
-
 	slog.Info("Exiting")
 
 	return nil

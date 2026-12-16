@@ -16,9 +16,10 @@ func TestSanitizeURL(t *testing.T) {
 		{"plain url", "https://example.com/article", "https://example.com/article"},
 		{"trailing slash", "https://example.com/article/", "https://example.com/article"},
 		{"root only", "https://example.com/", "https://example.com"},
-		{"query removed", "https://example.com/a?utm_source=x", "https://example.com/a"},
+		{"tracking query removed", "https://example.com/a?utm_source=x", "https://example.com/a"},
 		{"fragment removed", "https://example.com/a#section", "https://example.com/a"},
-		{"query and fragment", "https://example.com/a/?q=1#top", "https://example.com/a"},
+		{"content query kept", "https://example.com/a/?id=1#top", "https://example.com/a?id=1"},
+		{"content query distinguishes articles", "https://example.com/read?id=2", "https://example.com/read?id=2"},
 		{"no trailing slash on root-less path", "https://example.com", "https://example.com"},
 	}
 
@@ -32,20 +33,20 @@ func TestSanitizeURL(t *testing.T) {
 }
 
 func TestGetCacheFilename(t *testing.T) {
-	tests := []struct {
-		name string
-		url  string
-	}{
-		{"plain url", "https://example.com/article"},
-		{"same url with noise", "https://example.com/article?utm=x#frag"},
-	}
+	// Tracking parameters hash to the same file as the clean URL.
+	first := getCacheFilename("https://example.com/article")
 
-	// The noisy URL must hash to the same file as the clean one.
-	first := getCacheFilename(tests[0].url)
-
-	second := getCacheFilename(tests[1].url)
+	second := getCacheFilename("https://example.com/article?utm_source=x#frag")
 	if first != second {
 		t.Errorf("cache filenames differ for equivalent URLs: %q vs %q", first, second)
+	}
+
+	// Content-selecting parameters hash to different files.
+	third := getCacheFilename("https://example.com/read?id=1")
+
+	fourth := getCacheFilename("https://example.com/read?id=2")
+	if third == fourth {
+		t.Errorf("cache filenames-match for different content: %q", third)
 	}
 
 	if filepath.Dir(first) != "generated" {

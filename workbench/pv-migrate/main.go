@@ -117,7 +117,7 @@ func migrate(ctx context.Context, cfg config) error {
 		return err
 	}
 
-	if err := validateDestName(pv.Spec.ClaimRef, cfg.destPVC, cfg.allowDestMismatch); err != nil {
+	if err := validateDestName(pv, cfg.destPVC, cfg.allowDestMismatch); err != nil {
 		return err
 	}
 
@@ -180,6 +180,17 @@ func doMigrate(ctx context.Context, client *k8sClient, pv *corev1.PersistentVolu
 
 	// Make the PV Available if it is still Released (claimRef set).
 	if pv.Spec.ClaimRef != nil {
+		// Save the original claim name before clearing it: a failed run
+		// can leave the claimRef pointing at the temp PVC, and a retry
+		// must still validate against the original name.
+		if pv.Annotations[originalClaimAnnotation] == "" {
+			slog.Info("recording original claim name", "pv", pv.Name, "claim", pv.Spec.ClaimRef.Name)
+
+			if err := client.patchPVAnnotation(ctx, pv.Name, originalClaimAnnotation, pv.Spec.ClaimRef.Name); err != nil {
+				return err
+			}
+		}
+
 		slog.Info("clearing PV claimRef to make it Available", "pv", pv.Name)
 
 		if err := client.patchPVClaimRefNil(ctx, pv.Name); err != nil {

@@ -901,12 +901,26 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 
 	for i, t := range tracks {
 		grp.Go(func() error {
+			// An explicit user pin always wins, whatever the source.
 			item, err := s.pinnedItem(gctx, jf, t)
 			if err != nil {
 				return fmt.Errorf("resolving pinned match: %w", err)
 			}
 
-			if item == nil {
+			if item == nil && t.JfID != "" {
+				// The source is Jellyfin itself: fetch the item by its
+				// ID instead of searching by text. Two tracks named the
+				// same on one album resolve to the same recording when
+				// searched by text.
+				item, err = jf.item(gctx, t.JfID)
+				if errors.Is(err, ErrNotFound) {
+					item = nil
+				} else if err != nil {
+					return fmt.Errorf("fetching jellyfin item %s: %w", t.JfID, err)
+				}
+			}
+
+			if item == nil && t.JfID == "" {
 				item, err = matchTrack(gctx, jf, t)
 				if err != nil {
 					return fmt.Errorf("searching jellyfin: %w", err)
@@ -992,6 +1006,12 @@ func (s *server) handleBuildPool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.ReplacePool(r.Context(), id, songs); err != nil {
+		if errors.Is(err, ErrPoolFrozen) {
+			writeError(w, http.StatusConflict, err.Error())
+
+			return
+		}
+
 		writeError(w, http.StatusInternalServerError, "saving pool")
 
 		return

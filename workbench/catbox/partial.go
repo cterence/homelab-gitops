@@ -208,3 +208,31 @@ func sweepPartials(dir string) {
 		_ = os.Remove(filepath.Join(dir, de.Name()))
 	}
 }
+
+// uniqueRename atomically moves src to a non-conflicting name in dir.
+// It uses os.Link, which fails atomically when the destination exists,
+// then removes the source. This avoids the TOCTOU race between
+// uniquePath and os.Rename where two concurrent downloads could both
+// pick the same name and the second overwrite the first. Returns the
+// destination path. The source must be on the same filesystem as dir.
+func uniqueRename(dir, name, src string) (string, error) {
+	name = filepath.Base(name)
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+
+	for i := 0; ; i++ {
+		dst := filepath.Join(dir, name)
+		if i > 0 {
+			dst = filepath.Join(dir, fmt.Sprintf("%s(%d)%s", base, i, ext))
+		}
+
+		if err := os.Link(src, dst); err == nil {
+			_ = os.Remove(src)
+
+			return dst, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		// Destination exists: try the next numbered name.
+	}
+}

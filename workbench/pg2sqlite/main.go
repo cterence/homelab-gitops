@@ -342,9 +342,12 @@ func convertFile(ctx context.Context, cfg config) error {
 	return nil
 }
 
-// prepareOutput refuses to overwrite an existing database unless asked, and
-// otherwise removes any journal or write-ahead log left beside it — a stale
-// -wal would be replayed into the new database.
+// prepareOutput refuses to overwrite an existing database unless asked. When
+// --overwrite is set, it also refuses if SQLite recovery files (-wal, -shm,
+// -journal) exist beside the target: deleting them before the conversion
+// succeeds would destroy committed transactions stored only in the WAL. The
+// owner must close and recover the database first (e.g. open it with sqlite3
+// and close cleanly), which folds the WAL back into the main file.
 func prepareOutput(cfg config) error {
 	_, err := os.Stat(cfg.out)
 
@@ -355,9 +358,16 @@ func prepareOutput(cfg config) error {
 		return fmt.Errorf("checking %s: %w", cfg.out, err)
 	}
 
-	for _, path := range []string{cfg.out + "-journal", cfg.out + "-wal", cfg.out + "-shm"} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", path, err)
+	if !cfg.overwrite {
+		return nil
+	}
+
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		path := cfg.out + suffix
+		if _, err := os.Stat(path); err == nil {
+			return conflictError(fmt.Errorf("%s has SQLite recovery files (%s). Close and recover the database first (e.g. open it with sqlite3 and close cleanly), then retry", cfg.out, suffix))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("checking %s: %w", path, err)
 		}
 	}
 

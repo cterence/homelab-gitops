@@ -78,3 +78,15 @@ app-template:
       podMetricsEndpoints:
         - port: http
           path: /metrics
+
+# Local SQLite dumps of the stash database. The stash identity (tailcat
+# key) is irreplaceable: without it every device must rejoin and senders
+# must resend waiting files. Dumps land in dumps/ on the same volume and
+# are pruned after 3 days; Velero snapshots the PVC off-cluster.
+dump:
+  enabled: true
+  databases:
+    - /src/catbox.db
+  persistence:
+    config:
+      existingClaim: catbox-data
