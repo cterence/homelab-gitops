@@ -10,7 +10,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/telegra
 
 # The runtime needs ffmpeg to remux generated audio, so the final image is
 # alpine with the ffmpeg package instead of distroless.
-FROM mirror.gcr.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM mirror.gcr.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache ffmpeg
 # The generated/ cache directory is a PVC mounted at /app/generated.
 WORKDIR /app
