@@ -17,6 +17,7 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 spec:
   backoffLimit: 0
+  activeDeadlineSeconds: 1800
   ttlSecondsAfterFinished: 300
   template:
     spec:
@@ -34,7 +35,7 @@ spec:
           args:
             - |
               i=0
-              until curl -sf "http://registry.registry:5000/v2/${REPO}/tags/list" | grep -q "\"${TAG}\""; do
+              until curl -sf --max-time 15 "http://registry.registry:5000/v2/${REPO}/tags/list" | grep -q "\"${TAG}\""; do
                 i=$((i+1))
                 [ "$i" -ge 180 ] && { echo "timeout waiting for ${REPO}:${TAG}"; exit 1; }
                 sleep 10
@@ -54,6 +55,7 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 spec:
   backoffLimit: 0
+  activeDeadlineSeconds: 1800
   ttlSecondsAfterFinished: 300
   template:
     spec:
@@ -71,7 +73,7 @@ spec:
           args:
             - |
               i=0
-              until curl -sf "http://registry.registry:5000/v2/${REPO}/tags/list" | grep -q "\"${TAG}\""; do
+              until curl -sf --max-time 15 "http://registry.registry:5000/v2/${REPO}/tags/list" | grep -q "\"${TAG}\""; do
                 i=$((i+1))
                 [ "$i" -ge 180 ] && { echo "timeout waiting for ${REPO}:${TAG}"; exit 1; }
                 sleep 10

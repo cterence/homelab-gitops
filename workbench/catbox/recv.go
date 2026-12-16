@@ -392,8 +392,8 @@ func (lc *listener) receive(rwc io.ReadWriteCloser, m msg) {
 		return
 	}
 
-	dst := uniquePath(lc.inbox, m.FileName)
-	if err := os.Rename(f.Name(), dst); err != nil {
+	dst, err := uniqueRename(lc.inbox, m.FileName, f.Name())
+	if err != nil {
 		_ = writeMsg(rwc, msg{Op: opDone, Err: err.Error()})
 
 		return

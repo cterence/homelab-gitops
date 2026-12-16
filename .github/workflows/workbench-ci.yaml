@@ -110,11 +110,25 @@ jobs:
         run: docker build -t ci/${{ matrix.app }}:pr .
         working-directory: workbench/${{ matrix.app }}
 
+  gitleaks:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2a3d94beabde18ce3ba7b5dc378d # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_REDACT: "100"
+
   # Stable aggregate check, required by branch protection on main: the
   # matrix jobs above have per-app check names that cannot be required.
   result:
     name: Workbench CI result
-    needs: [changes, test-go, build-image]
+    needs: [changes, test-go, build-image, gitleaks]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

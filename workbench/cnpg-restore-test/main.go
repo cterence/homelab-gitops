@@ -233,7 +233,7 @@ func runRestore(ctx context.Context, cfg Config, concurrencyStr string) error {
 	failed := 0
 
 	for _, vr := range verifyResults {
-		if vr.Passed {
+		if vr.Passed && vr.Error == nil {
 			passed++
 		} else {
 			failed++
@@ -247,8 +247,11 @@ func runRestore(ctx context.Context, cfg Config, concurrencyStr string) error {
 		return fmt.Errorf("pushing metrics: %w", err)
 	}
 
-	if failed > 0 && passed == 0 {
-		return fmt.Errorf("all %d clusters failed verification", failed)
+	// Any failure fails the run: a partially successful restore test
+	// still means some database cannot recover, and the exit code must
+	// match the failure metric.
+	if failed > 0 {
+		return fmt.Errorf("%d of %d clusters failed verification", failed, len(verifyResults))
 	}
 
 	return nil

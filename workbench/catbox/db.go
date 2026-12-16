@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS deposits (
 	at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS deposits_body ON deposits(frm, sha, plain);
+CREATE INDEX IF NOT EXISTS deposits_sha ON deposits(sha);
 `
 
 // openStore opens dir's database, creates the schema, and runs the
@@ -236,6 +237,86 @@ func (s *store) updateMember(from string, m member) error {
 	_, err = s.db.Exec("UPDATE members SET name = ?, key = ?, dial_key = ?, addr = ?, admin = ?, joined = ? WHERE name = ?", append(args, from)...)
 
 	return err
+}
+
+// renameMember updates the member row and retargets all deposit
+// records from oldName to newName in one transaction. A failure at
+// any point rolls back everything, so a rename never leaves deliveries
+// pointing at the old name.
+func (s *store) renameMember(from string, m member) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin rename: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	args, err := memberArgs(m)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec("UPDATE members SET name = ?, key = ?, dial_key = ?, addr = ?, admin = ?, joined = ? WHERE name = ?", append(args, from)...); err != nil {
+		return fmt.Errorf("updating member: %w", err)
+	}
+
+	// Retarget all deposits from the old name to the new name. The
+	// target is inside the meta JSON blob, so we must read, modify,
+	// and write each row.
+	rows, err := tx.Query("SELECT id, meta FROM deposits")
+	if err != nil {
+		return fmt.Errorf("listing deposits: %w", err)
+	}
+
+	type depositUpdate struct {
+		id   string
+		meta string
+	}
+
+	var updates []depositUpdate
+
+	for rows.Next() {
+		var id, meta string
+		if err := rows.Scan(&id, &meta); err != nil {
+			_ = rows.Close()
+
+			return fmt.Errorf("scanning deposit: %w", err)
+		}
+
+		var sm spoolMeta
+		if err := json.Unmarshal([]byte(meta), &sm); err != nil {
+			continue // corrupt row: leave it for items() to reclaim
+		}
+
+		if sm.Target != from {
+			continue
+		}
+
+		sm.Target = m.Name
+
+		b, err := json.Marshal(sm)
+		if err != nil {
+			_ = rows.Close()
+
+			return fmt.Errorf("marshaling deposit %s: %w", id, err)
+		}
+
+		updates = append(updates, depositUpdate{id: id, meta: string(b)})
+	}
+
+	_ = rows.Close()
+
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating deposits: %w", err)
+	}
+
+	for _, u := range updates {
+		if _, err := tx.Exec("UPDATE deposits SET meta = ? WHERE id = ?", u.meta, u.id); err != nil {
+			return fmt.Errorf("retargeting deposit %s: %w", u.id, err)
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *store) deleteMember(name string) error {
@@ -423,6 +504,31 @@ func (s *store) depositRows() ([]depositRow, error) {
 	rows, err := s.db.Query("SELECT id, meta FROM deposits ORDER BY at, rowid")
 	if err != nil {
 		return nil, fmt.Errorf("loading deposits: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var out []depositRow
+
+	for rows.Next() {
+		var r depositRow
+		if err := rows.Scan(&r.id, &r.meta); err != nil {
+			return nil, err
+		}
+
+		out = append(out, r)
+	}
+
+	return out, rows.Err()
+}
+
+// depositRowsBySHA returns only deposit rows whose content hash
+// matches sha, oldest first. Used by dedup and parkedFor so a
+// duplicate check does not decode every row in the queue.
+func (s *store) depositRowsBySHA(sha string) ([]depositRow, error) {
+	rows, err := s.db.Query("SELECT id, meta FROM deposits WHERE sha = ? ORDER BY at, rowid", sha)
+	if err != nil {
+		return nil, fmt.Errorf("loading deposits by sha: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()

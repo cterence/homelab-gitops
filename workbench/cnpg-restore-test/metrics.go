@@ -31,11 +31,11 @@ func pushMetrics(ctx context.Context, cfg Config, verifyResults []VerifyResult, 
 		total++
 
 		if vr.Error != nil {
-			if vr.PodName == "" {
-				skipped++
-			} else {
-				failure++
-			}
+			// Every error is a failure, including timeouts before the
+			// pod was found. A failed attempt must never count as a
+			// skip: the alert would stay silent when a database
+			// cannot recover.
+			failure++
 		} else if vr.Passed {
 			success++
 		} else {
@@ -56,6 +56,7 @@ func pushMetrics(ctx context.Context, cfg Config, verifyResults []VerifyResult, 
 	skippedGauge, _ := meter.Int64Gauge("cnpg_restore_test_skipped")
 	capacitySkippedGauge, _ := meter.Int64Gauge("cnpg_restore_test_capacity_skipped")
 	durationGauge, _ := meter.Int64Gauge("cnpg_restore_test_run_duration_seconds")
+	completionGauge, _ := meter.Int64Gauge("cnpg_restore_test_last_completion_timestamp")
 
 	totalGauge.Record(ctx, int64(total))
 	successGauge.Record(ctx, int64(success))
@@ -69,6 +70,7 @@ func pushMetrics(ctx context.Context, cfg Config, verifyResults []VerifyResult, 
 	}
 
 	durationGauge.Record(ctx, int64(runDuration.Seconds()))
+	completionGauge.Record(ctx, time.Now().Unix())
 
 	// Force flush metrics to the collector before shutting down.
 	// Use a fresh context — the caller's ctx may be cancelled (signal).

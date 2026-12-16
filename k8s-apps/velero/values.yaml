@@ -258,6 +258,7 @@ velero:
         storageLocation: backblaze
         includedNamespaces: &backup-namespaces
           - audiobookshelf
+          - catbox
           - changedetection
           - filebrowser-quantum
           - garage

@@ -124,7 +124,10 @@ func (b *bot) processArticle(ctx context.Context, msg *tgbotapi.Message, pageURL
 		return fmt.Errorf("reading cached audio: %w", err)
 	}
 
-	b.replyAudio(msg, audio, articleTitle, duration)
+	if err := b.sendAudio(msg.Chat.ID, audio, articleTitle, duration); err != nil {
+		return err
+	}
+
 	b.logger.Info("audio delivered", "url", pageURL, "chat_id", msg.Chat.ID, "title", articleTitle, "seconds", duration)
 
 	return nil
@@ -145,7 +148,7 @@ func processURL(ctx context.Context, logger *slog.Logger, m *mistralClient, page
 	}
 
 	cacheFile := getCacheFilename(pageURL)
-	if _, err := os.ReadFile(cacheFile); err == nil {
+	if _, err := os.Stat(cacheFile); err == nil {
 		logger.Info("cache hit", "url", pageURL, "file", cacheFile)
 		return cacheFile, nil
 	}
@@ -260,12 +263,6 @@ func (b *bot) delete(msg *tgbotapi.Message) {
 
 	if _, err := b.api.Request(tgbotapi.NewDeleteMessage(msg.Chat.ID, msg.MessageID)); err != nil {
 		b.logger.Error("deleting message", "err", err)
-	}
-}
-
-func (b *bot) replyAudio(msg *tgbotapi.Message, audio []byte, title string, duration int) {
-	if err := b.sendAudio(msg.Chat.ID, audio, title, duration); err != nil {
-		b.logger.Error("sending audio", "err", err)
 	}
 }
 

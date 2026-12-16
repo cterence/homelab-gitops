@@ -46,6 +46,21 @@ type stash struct {
 // database because a legacy file was corrupt.
 type legacyError struct{ error }
 
+// isCorruptionError reports whether err indicates SQLite database
+// corruption, as opposed to a temporary storage error (disk full,
+// permission denied, I/O error). Only corruption justifies
+// quarantining the database; temporary errors must stop startup so
+// the original database and queued files are preserved.
+func isCorruptionError(err error) bool {
+	msg := err.Error()
+
+	return strings.Contains(msg, "malformed") ||
+		strings.Contains(msg, "not a database") ||
+		strings.Contains(msg, "corrupt") ||
+		strings.Contains(msg, "SQLITE_CORRUPT") ||
+		strings.Contains(msg, "SQLITE_NOTADB")
+}
+
 // quarantineDB moves the database files aside so a corrupt database
 // cannot brick the stash: serve restarts empty and members rejoin.
 func quarantineDB(dir string) error {
@@ -65,6 +80,10 @@ func runServe(ctx context.Context, log *slog.Logger, dataDir string, region int6
 		var leg legacyError
 		if errors.As(err, &leg) {
 			return err
+		}
+
+		if !isCorruptionError(err) {
+			return fmt.Errorf("opening store (not quarantining: not a corruption error): %w", err)
 		}
 
 		if qerr := quarantineDB(dataDir); qerr != nil {
@@ -418,18 +437,24 @@ func (st *stash) opJoin(rwc io.ReadWriteCloser, peer key.NodePublic, cur member,
 				members[i].Key = ident
 				members[i].Addr = tailcat.Addr(m.Addr)
 
-				if err := st.store.updateMember(cur.Name, members[i]); err != nil {
-					st.log.Error("saving roster", "err", err)
+				var uerr error
+				if newName != cur.Name {
+					uerr = st.store.renameMember(cur.Name, members[i])
+				} else {
+					uerr = st.store.updateMember(cur.Name, members[i])
+				}
+
+				if uerr != nil {
+					st.log.Error("saving roster", "err", uerr)
 
 					_ = writeMsg(rwc, msg{Op: opJoined, Err: "saving the roster failed; join again"})
 
-					return // no retarget: the roster keeps the old name
+					return // the rename and retarget are atomic: nothing changed
 				}
 			}
 		}
 
 		if newName != cur.Name {
-			st.retargetSpool(cur.Name, newName)
 			st.log.Info("member renamed", "from", cur.Name, "to", newName)
 		}
 
@@ -741,7 +766,7 @@ func (st *stash) parkedFor(target, sha string) bool {
 		return false
 	}
 
-	metas, err := st.spool.items()
+	metas, err := st.spool.itemsBySHA(sha)
 	if err != nil {
 		return false
 	}
@@ -755,25 +780,6 @@ func (st *stash) parkedFor(target, sha string) bool {
 	return false
 }
 
-// retargetSpool repoints parked files from one member name to the
-// other, so a rename never orphans them.
-func (st *stash) retargetSpool(oldName, newName string) {
-	metas, err := st.spool.items()
-	if err != nil {
-		st.log.Error("spool scan for rename", "err", err)
-
-		return
-	}
-
-	for _, sm := range metas {
-		if sm.Target == oldName {
-			if err := st.patchMeta(sm.ID, func(m *spoolMeta) { m.Target = newName }); err != nil {
-				st.log.Error("retargeting spool entry", "id", sm.ID, "err", err)
-			}
-		}
-	}
-}
-
 // dedup deletes the sender's older spool entries with the same
 // target and content hash: identical deposits collapse to one file.
 // Only the sender's own entries collapse — the SHA is sender-claimed,
@@ -784,7 +790,7 @@ func (st *stash) dedup(target, from, sha, keep string) {
 		return
 	}
 
-	metas, err := st.spool.items()
+	metas, err := st.spool.itemsBySHA(sha)
 	if err != nil {
 		return
 	}

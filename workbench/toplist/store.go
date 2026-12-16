@@ -433,13 +433,30 @@ func (s *Store) querySongs(ctx context.Context, where string, args ...any) ([]So
 	return out, rows.Err()
 }
 
+// ErrPoolFrozen reports that the list status changed between the API
+// handler's check and the ReplacePool write: voting started while the
+// refresh was fetching tracks from Jellyfin.
+var ErrPoolFrozen = errors.New("pool is frozen; reset the ranking to edit it")
+
 // ReplacePool swaps a list's songs for a fresh pool and resets its session.
+// The status check happens inside the transaction: the API handler checks
+// before the slow Jellyfin fetch, but voting may start during that fetch.
+// Checking again here prevents a stale refresh from erasing accepted votes.
 func (s *Store) ReplacePool(ctx context.Context, listID int64, songs []Song) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM lists WHERE id = ?`, listID).Scan(&status); err != nil {
+		return err
+	}
+
+	if status != "pooling" {
+		return ErrPoolFrozen
+	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM matches WHERE list_id = ?`, listID); err != nil {
 		return err

@@ -87,6 +87,7 @@ func TestValidateDestName(t *testing.T) {
 	tests := []struct {
 		name          string
 		claimRef      *corev1.ObjectReference
+		annotations   map[string]string
 		destPVC       string
 		allowMismatch bool
 		wantErr       error
@@ -122,11 +123,30 @@ func TestValidateDestName(t *testing.T) {
 			destPVC:  "anything",
 			wantErr:  nil,
 		},
+		{
+			name:        "annotation overrides claimRef",
+			claimRef:    &corev1.ObjectReference{Name: "pvmig-src-tmp"},
+			annotations: map[string]string{originalClaimAnnotation: "registry"},
+			destPVC:     "registry",
+			wantErr:     nil,
+		},
+		{
+			name:        "annotation mismatch detected",
+			claimRef:    &corev1.ObjectReference{Name: "pvmig-src-tmp"},
+			annotations: map[string]string{originalClaimAnnotation: "registry"},
+			destPVC:     "other-pvc",
+			wantErr:     errDestNameMismatch,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateDestName(tt.claimRef, tt.destPVC, tt.allowMismatch)
+			pv := &corev1.PersistentVolume{
+				ObjectMeta: metav1.ObjectMeta{Annotations: tt.annotations},
+				Spec:       corev1.PersistentVolumeSpec{ClaimRef: tt.claimRef},
+			}
+
+			err := validateDestName(pv, tt.destPVC, tt.allowMismatch)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("validateDestName() err = %v, want %v", err, tt.wantErr)
 			}

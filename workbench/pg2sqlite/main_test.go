@@ -209,6 +209,51 @@ func TestPrepareOutputRejectsExistingDatabase(t *testing.T) {
 	}
 }
 
+func TestPrepareOutputRefusesWalFilesOnOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.db")
+
+	if err := os.WriteFile(path, []byte("db"), 0o600); err != nil {
+		t.Fatalf("writing db: %v", err)
+	}
+
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		t.Run(suffix, func(t *testing.T) {
+			walPath := path + suffix
+			if err := os.WriteFile(walPath, []byte("wal"), 0o600); err != nil {
+				t.Fatalf("writing %s: %v", suffix, err)
+			}
+			defer func() { _ = os.Remove(walPath) }()
+
+			err := prepareOutput(config{out: path, overwrite: true})
+			if err == nil {
+				t.Fatal("expected refusal when recovery files exist")
+			}
+
+			if got := exitCode(err); got != 5 {
+				t.Errorf("exit code = %d, want 5", got)
+			}
+
+			if _, statErr := os.Stat(walPath); statErr != nil {
+				t.Errorf("recovery file %s was removed: %v", suffix, statErr)
+			}
+		})
+	}
+}
+
+func TestPrepareOutputAllowsOverwriteWithoutWalFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.db")
+
+	if err := os.WriteFile(path, []byte("db"), 0o600); err != nil {
+		t.Fatalf("writing db: %v", err)
+	}
+
+	if err := prepareOutput(config{out: path, overwrite: true}); err != nil {
+		t.Fatalf("expected overwrite to succeed without recovery files: %v", err)
+	}
+}
+
 // A failed run must leave the directory exactly as it found it: no half-built
 // database and no journal beside it.
 func TestConvertFileLeavesNoOutputOnFailure(t *testing.T) {

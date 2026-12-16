@@ -16,8 +16,10 @@ import (
 // the in-cluster deployment).
 const cacheDir = "generated"
 
-// sanitizeURL strips the fragment, query, and trailing slash from a URL so
-// equivalent URLs share one cache entry.
+// sanitizeURL strips the fragment, tracking query parameters, and trailing
+// slash from a URL so equivalent URLs share one cache entry. Query
+// parameters that select content (e.g. id=) are kept: stripping them would
+// give /read?id=1 and /read?id=2 the same cache file.
 func sanitizeURL(rawURL string) string {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
@@ -26,7 +28,14 @@ func sanitizeURL(rawURL string) string {
 
 	parsed.RawFragment = ""
 	parsed.Fragment = ""
-	parsed.RawQuery = ""
+
+	// Remove only known tracking parameters; keep content-selecting ones.
+	q := parsed.Query()
+	for _, k := range []string{"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "ref", "source"} {
+		q.Del(k)
+	}
+
+	parsed.RawQuery = q.Encode()
 	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
 
 	return parsed.String()

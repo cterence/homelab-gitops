@@ -1009,9 +1009,10 @@ func clientFetch(ctx context.Context, rwc io.ReadWriteCloser, cl *tailcat.Client
 
 	// The destination resolves now, not before the bytes: a file that
 	// landed in the inbox mid-transfer must not be overwritten.
-	dst := uniquePath(dir, m.FileName)
-
-	if err := os.Rename(f.Name(), dst); err != nil {
+	// uniqueRename is atomic: two concurrent downloads cannot pick
+	// the same name.
+	dst, err := uniqueRename(dir, m.FileName, f.Name())
+	if err != nil {
 		return err
 	}
 

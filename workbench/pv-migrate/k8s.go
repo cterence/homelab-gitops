@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -93,6 +94,20 @@ func (c *k8sClient) patchPVClaimRefNil(ctx context.Context, pvName string) error
 		ctx, pvName, types.JSONPatchType, patch, metav1.PatchOptions{},
 	); err != nil {
 		return fmt.Errorf("patching PV %s claimRef: %w", pvName, err)
+	}
+
+	return nil
+}
+
+// patchPVAnnotation sets one annotation on the PV. Used to record the
+// original claimRef name before the first migration attempt clears it.
+func (c *k8sClient) patchPVAnnotation(ctx context.Context, pvName, key, value string) error {
+	patch := []byte(fmt.Sprintf(`[{"op":"add","path":"/metadata/annotations/%s","value":%q}]`,
+		strings.ReplaceAll(key, "/", "~1"), value))
+	if _, err := c.core.CoreV1().PersistentVolumes().Patch(
+		ctx, pvName, types.JSONPatchType, patch, metav1.PatchOptions{},
+	); err != nil {
+		return fmt.Errorf("patching PV %s annotation %s: %w", pvName, key, err)
 	}
 
 	return nil

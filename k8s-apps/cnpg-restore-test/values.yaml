@@ -145,11 +145,20 @@ app-template:
                     description: >-
                       At least one CNPG cluster failed restore verification in the daily test.
                 - alert: CNPGRestoreTestStale
-                  expr: cnpg_restore_test_total == 0 or (time() - cnpg_restore_test_run_duration_seconds) > 108000
+                  expr: time() - cnpg_restore_test_last_completion_timestamp > 108000
                   for: 10m
                   labels:
                     severity: warning
                   annotations:
-                    summary: CNPG restore test has not run in over 30 hours
+                    summary: CNPG restore test has not completed in over 30 hours
                     description: >-
-                      The daily CNPG restore test CronJob has not produced metrics in over 30 hours.
+                      The daily CNPG restore test CronJob has not completed a run in over 30 hours.
+                - alert: CNPGRestoreTestAbsent
+                  expr: absent(cnpg_restore_test_last_completion_timestamp)
+                  for: 10m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: CNPG restore test metrics are missing
+                    description: >-
+                      The CNPG restore test has not exported any completion metrics. The CronJob may be disabled or failing before metrics are pushed.
