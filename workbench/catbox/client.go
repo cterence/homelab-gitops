@@ -128,7 +128,7 @@ func joinReq(rwc io.ReadWriter, id *peerID, addr tailcat.Addr, code string) erro
 		return fmt.Errorf("join rejected: %s", m.Err)
 	}
 
-	_ = saveRoster(rosterPath(peerConfigDir()), m.Members) // cache only
+	cacheRoster(m.Members)
 
 	return nil
 }
@@ -160,7 +160,7 @@ func clientStatus(rwc io.ReadWriter, out io.Writer, id *peerID) error {
 		return err
 	}
 
-	_ = saveRoster(rosterPath(peerConfigDir()), m.Members) // cache only
+	cacheRoster(m.Members)
 
 	var waitBytes int64
 
@@ -404,7 +404,7 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 	// The cached roster first: a listening target is served without
 	// the stash, whose 3s dial timeout doubles as the staleness
 	// check on the cached address.
-	cached, _ := loadRoster(rosterPath(peerConfigDir()))
+	cached := cachedRoster()
 	target, cachedOK := memberByName(cached, targetName)
 
 	tried := ""
@@ -444,7 +444,7 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 		return err
 	}
 
-	_ = saveRoster(rosterPath(peerConfigDir()), roster) // cache only
+	cacheRoster(roster)
 
 	target, ok := memberByName(roster, targetName)
 	if !ok {
@@ -495,7 +495,7 @@ func clientSend(ctx context.Context, rwc io.ReadWriteCloser, id *peerID, targetN
 	}
 
 	if len(m.Members) > 0 {
-		_ = saveRoster(rosterPath(peerConfigDir()), m.Members) // cache only
+		cacheRoster(m.Members)
 	}
 
 	// Have as big as the file: the stash already parks this content.
@@ -813,7 +813,7 @@ func clientInbox(ctx context.Context, rwc io.ReadWriteCloser, cl *tailcat.Client
 	}
 
 	if len(m.Members) > 0 {
-		_ = saveRoster(rosterPath(peerConfigDir()), m.Members) // cache only
+		cacheRoster(m.Members)
 	}
 
 	if len(m.Items) == 0 {
@@ -995,12 +995,10 @@ func clientFetch(ctx context.Context, rwc io.ReadWriteCloser, cl *tailcat.Client
 	// The sealed header pins the true sender: when the cached roster
 	// knows the claimed sender, the keys must match — a lying stash
 	// cannot rename one member's stream onto another.
-	if roster, rerr := loadRoster(rosterPath(peerConfigDir())); rerr == nil {
-		if mem, ok := memberByName(roster, m.From); ok && mem.Key != sender {
-			cleanup = true
+	if mem, ok := memberByName(cachedRoster(), m.From); ok && mem.Key != sender {
+		cleanup = true
 
-			return fmt.Errorf("%s: the sender key does not match the roster entry for %s", m.FileName, m.From)
-		}
+		return fmt.Errorf("%s: the sender key does not match the roster entry for %s", m.FileName, m.From)
 	}
 
 	if m.SHA != "" && sha != m.SHA {
@@ -1060,7 +1058,7 @@ func clientStatusJSON(rwc io.ReadWriter, out io.Writer, id *peerID) error {
 		return err
 	}
 
-	_ = saveRoster(rosterPath(peerConfigDir()), m.Members) // cache only
+	cacheRoster(m.Members)
 
 	slices.SortFunc(m.Members, func(a, b member) int {
 		return strings.Compare(a.Name, b.Name)

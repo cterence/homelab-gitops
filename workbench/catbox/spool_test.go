@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -41,10 +40,7 @@ func TestValidID(t *testing.T) {
 // A body held by an in-flight attach must survive the last sidecar's
 // deletion; once the hold is gone, the reclaim works again.
 func TestAttachHoldProtectsBody(t *testing.T) {
-	s, err := openSpool(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openTestSpool(t, t.TempDir())
 
 	body := spoolBodyPath(s.dir, "alice", evictSHA, 100)
 	if err := os.WriteFile(body, make([]byte, 10), 0o600); err != nil {
@@ -52,7 +48,7 @@ func TestAttachHoldProtectsBody(t *testing.T) {
 	}
 
 	first := spoolMeta{ID: "aaaaaaaaaaaaaaaa", FileName: "f", From: "alice", Target: "nas", SHA: evictSHA, Plain: 100, Size: 10, Header: []byte("h")}
-	if err := saveJSON(s.metaPath(first.ID), first); err != nil {
+	if err := s.store.saveDeposit(first); err != nil {
 		t.Fatal(err)
 	}
 
@@ -73,7 +69,7 @@ func TestAttachHoldProtectsBody(t *testing.T) {
 	}
 
 	// The caller persists the attached sidecar, then releases.
-	if err := saveJSON(s.metaPath(second.ID), second); err != nil {
+	if err := s.store.saveDeposit(second); err != nil {
 		t.Fatal(err)
 	}
 
@@ -128,10 +124,7 @@ func TestEvictPartials(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, err := openSpool(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			s := openTestSpool(t, t.TempDir())
 
 			base := time.Now().Add(-2 * time.Hour)
 

@@ -49,7 +49,9 @@ func newTestStash(t *testing.T) *stash {
 		t.Fatal(err)
 	}
 
-	sp, err := openSpool(spoolDir(dir), testLogger())
+	st0 := openTestStore(t, dir)
+
+	sp, err := openSpool(spoolDir(dir), testLogger(), st0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +62,22 @@ func newTestStash(t *testing.T) *stash {
 		max:   1 << 30,
 		ttl:   24 * time.Hour,
 		spool: sp,
+		store: st0,
 	}
+}
+
+// openTestSpool opens a spool at dir with its metadata store in a
+// separate temp dir, so tests keep their existing file paths.
+// Production wires both under one data dir, like newTestStash does.
+func openTestSpool(t *testing.T, dir string) *spool {
+	t.Helper()
+
+	sp, err := openSpool(dir, testLogger(), openTestStore(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sp
 }
 
 // dial wires one client session to serveConn over net.Pipe.
@@ -371,9 +388,7 @@ func TestSendUnknownMemberRefreshesRoster(t *testing.T) {
 	}
 
 	// Wipe the laptop's roster cache: the refresh path must find "nas".
-	if err := os.Remove(rosterPath(peerConfigDir())); err != nil {
-		t.Fatal(err)
-	}
+	cacheRoster(nil)
 
 	src := filepath.Join(t.TempDir(), "f.txt")
 	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
@@ -813,8 +828,8 @@ func TestJoinRefusedWhenRosterSaveFails(t *testing.T) {
 
 	st := newTestStash(t)
 
-	// A directory where roster.json must go: every atomic save fails.
-	if err := os.Mkdir(rosterPath(st.dir), 0o700); err != nil {
+	// query_only refuses every roster write: the join must be refused.
+	if _, err := st.store.db.Exec("PRAGMA query_only = ON"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -865,11 +880,8 @@ func TestRenameRefusedWhenRosterSaveFails(t *testing.T) {
 
 	_ = conn.Close()
 
-	if err := os.Remove(rosterPath(st.dir)); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Mkdir(rosterPath(st.dir), 0o700); err != nil {
+	// query_only refuses the rename's roster write.
+	if _, err := st.store.db.Exec("PRAGMA query_only = ON"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -919,11 +931,8 @@ func TestRemoveRefusedWhenRosterSaveFails(t *testing.T) {
 		_ = conn.Close()
 	}
 
-	if err := os.Remove(rosterPath(st.dir)); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Mkdir(rosterPath(st.dir), 0o700); err != nil {
+	// query_only refuses the remove's roster write.
+	if _, err := st.store.db.Exec("PRAGMA query_only = ON"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -943,30 +952,29 @@ func TestRemoveRefusedWhenRosterSaveFails(t *testing.T) {
 
 // patchMeta must report load and save failures: the SHA patch and the
 // rename retarget ride it, and a silent loss disables the receiver's
-// integrity check or orphans the delivery.
+// integrity check or orphans the delivery. query_only injects the save
+// failure: loads still succeed, writes are refused.
 func TestPatchMetaReportsFailure(t *testing.T) {
 	st := newTestStash(t)
 
 	m := spoolMeta{ID: "deadbee0", FileName: "f", Target: "nas"}
-	if err := saveJSON(st.spool.metaPath(m.ID), m); err != nil {
+	if err := st.store.saveDeposit(m); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.Chmod(spoolDir(st.dir), 0o500); err != nil {
+	if _, err := st.store.db.Exec("PRAGMA query_only = ON"); err != nil {
 		t.Fatal(err)
 	}
-
-	defer func() { _ = os.Chmod(spoolDir(st.dir), 0o700) }()
 
 	if err := st.patchMeta(m.ID, func(sm *spoolMeta) { sm.FileName = "g" }); err == nil {
 		t.Fatal("patchMeta must report a failed save")
 	}
 
-	if err := os.Chmod(spoolDir(st.dir), 0o700); err != nil {
+	if _, err := st.store.db.Exec("PRAGMA query_only = OFF"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.Remove(st.spool.metaPath(m.ID)); err != nil {
+	if err := st.store.deleteDeposit(m.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2086,11 +2094,14 @@ func TestRemoveMemberLocal(t *testing.T) {
 		{Name: "nas", Key: nas.Key.Public(), DialKey: nas.DialKey.Public(), Joined: 2},
 	}
 
-	if err := saveRoster(rosterPath(dir), members); err != nil {
+	// Store and spool share the data dir, like runServe wires them:
+	// removeMemberLocal must see the deposits this spool writes.
+	st0 := openTestStore(t, dir)
+	if err := st0.replaceMembers(members); err != nil {
 		t.Fatal(err)
 	}
 
-	sp, err := openSpool(spoolDir(dir), testLogger())
+	sp, err := openSpool(spoolDir(dir), testLogger(), st0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2110,7 +2121,10 @@ func TestRemoveMemberLocal(t *testing.T) {
 		t.Fatalf("remove: %v", err)
 	}
 
-	kept, err := loadRoster(rosterPath(dir))
+	// A fresh connection proves the out-of-band remove landed.
+	st1 := openTestStore(t, dir)
+
+	kept, err := st1.loadMembers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2133,9 +2147,10 @@ func TestRemoveMemberLocal(t *testing.T) {
 	}
 }
 
-// TestStashReloadsExternalRosterEdit: a roster edited out of band (the
-// stash-side remove) takes effect without restarting serve.
-func TestStashReloadsExternalRosterEdit(t *testing.T) {
+// TestStashSeesExternalRosterEdit: a roster edited out of band (the
+// stash-side remove, another process) takes effect without restarting
+// serve — every message reads the shared database.
+func TestStashSeesExternalRosterEdit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	st := newTestStash(t)
@@ -2151,9 +2166,13 @@ func TestStashReloadsExternalRosterEdit(t *testing.T) {
 		_ = conn.Close()
 	}
 
-	if err := saveRoster(rosterPath(st.dir), []member{{Name: "laptop", Key: laptop.Key.Public(), DialKey: laptop.DialKey.Public(), Joined: 1}}); err != nil {
+	// The out-of-band edit: a second connection removes nas.
+	ext := openTestStore(t, st.dir)
+	if err := ext.replaceMembers([]member{{Name: "laptop", Key: laptop.Key.Public(), DialKey: laptop.DialKey.Public(), Joined: 1}}); err != nil {
 		t.Fatal(err)
 	}
+
+	_ = ext.close()
 
 	conn := dial(t, st, nas)
 	if err := writeMsg(conn, msg{Op: opPending}); err != nil {
@@ -2265,7 +2284,7 @@ func TestDedupScopedToSender(t *testing.T) {
 
 	for i, from := range []string{"laptop", "phone"} {
 		m := spoolMeta{ID: ids[i], FileName: "f.txt", From: from, Target: "nas", Plain: 5, Size: 40, SHA: sha, At: 1}
-		if err := saveJSON(st.spool.metaPath(m.ID), m); err != nil {
+		if err := st.store.saveDeposit(m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2365,13 +2384,15 @@ func TestSpoolCapCountsAdmitted(t *testing.T) {
 
 func TestMetrics(t *testing.T) {
 	st := newTestStash(t)
-	st.roster = []member{{Name: "alice"}, {Name: "bob"}}
+	if err := st.store.replaceMembers([]member{{Name: "alice"}, {Name: "bob"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	m := spoolMeta{
 		ID: newID(), FileName: "f.bin", SHA: "abc", From: "alice", Target: "bob",
 		Plain: 10, Size: 10, At: time.Now().Unix(), Header: []byte("hdr"),
 	}
-	if err := saveJSON(st.spool.metaPath(m.ID), m); err != nil {
+	if err := st.store.saveDeposit(m); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2570,7 +2591,7 @@ func TestConcurrentServe(t *testing.T) {
 		go func() {
 			defer wg.Done()
 
-			st.reloadRoster()
+			_ = st.members()
 		}()
 	}
 
@@ -2607,9 +2628,7 @@ func TestPullRejectsSpoofedSender(t *testing.T) {
 
 	// The roster cache names "laptop" with a different key than the
 	// one that sealed the stream.
-	if err := saveRoster(rosterPath(peerConfigDir()), []member{{Name: "laptop", Key: imposter.Public(), DialKey: imposter.Public()}}); err != nil {
-		t.Fatal(err)
-	}
+	cacheRoster([]member{{Name: "laptop", Key: imposter.Public(), DialKey: imposter.Public()}})
 
 	plain := []byte("spoofed bytes")
 

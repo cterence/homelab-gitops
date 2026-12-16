@@ -65,8 +65,7 @@ func TestReadMsgRejects(t *testing.T) {
 }
 
 func TestRosterRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	path := rosterPath(dir)
+	st := openTestStore(t, t.TempDir())
 	k1 := key.NewNode().Public()
 	k2 := key.NewNode().Public()
 	d2 := key.NewNode().Public()
@@ -75,11 +74,11 @@ func TestRosterRoundTrip(t *testing.T) {
 		{Name: "laptop", Key: k1, DialKey: key.NewNode().Public(), Addr: "tcexample", Joined: 1},
 		{Name: "nas", Key: k2, DialKey: d2, Joined: 2},
 	}
-	if err := saveRoster(path, in); err != nil {
+	if err := st.replaceMembers(in); err != nil {
 		t.Fatal(err)
 	}
 
-	out, err := loadRoster(path)
+	out, err := st.loadMembers()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +104,12 @@ func TestRosterRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoadRosterMissing(t *testing.T) {
-	out, err := loadRoster(filepath.Join(t.TempDir(), "none.json"))
+func TestLoadMembersEmpty(t *testing.T) {
+	st := openTestStore(t, t.TempDir())
+
+	out, err := st.loadMembers()
 	if err != nil {
-		t.Fatalf("missing roster should be empty: %v", err)
+		t.Fatalf("empty roster should load clean: %v", err)
 	}
 
 	if len(out) != 0 {
@@ -231,10 +232,7 @@ func TestParseSize(t *testing.T) {
 func TestSpoolRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 
-	sp, err := openSpool(dir, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, dir)
 
 	sender := key.NewNode()
 	recipient := key.NewNode()
@@ -311,10 +309,7 @@ func TestSpoolRoundTrip(t *testing.T) {
 func TestSpoolSweep(t *testing.T) {
 	dir := t.TempDir()
 
-	sp, err := openSpool(dir, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, dir)
 
 	recipient := key.NewNode().Public()
 
@@ -364,10 +359,7 @@ func TestSpoolNewestDepositorWins(t *testing.T) {
 	// stalled attempt's conn deadline behind the partial's lock.
 	dir := t.TempDir()
 
-	sp, err := openSpool(dir, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, dir)
 
 	sha := shaHexOf([]byte("payload"))
 	plain := int64(10)
@@ -446,10 +438,7 @@ func (c *claimTracker) Close() error {
 // already claimed — it must evict nothing, the newest deposit keeps
 // its conn, and newest-wins itself stays intact.
 func TestStaleClaimKeepsNewestDeposit(t *testing.T) {
-	sp, err := openSpool(t.TempDir(), testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, t.TempDir())
 
 	sha := shaHexOf([]byte("payload"))
 	plain := int64(10)
@@ -487,10 +476,7 @@ func TestStaleClaimKeepsNewestDeposit(t *testing.T) {
 func TestSpoolSweepReclaimsOrphanBodies(t *testing.T) {
 	dir := t.TempDir()
 
-	sp, err := openSpool(dir, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, dir)
 
 	body := spoolBodyPath(dir, "laptop", shaHexOf([]byte("x")), 1)
 	if err := os.WriteFile(body, []byte("frames"), 0o600); err != nil {
@@ -512,10 +498,7 @@ func TestSpoolPutEnforcesByteBudget(t *testing.T) {
 	// must be cut off and leave nothing behind.
 	dir := t.TempDir()
 
-	sp, err := openSpool(dir, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, dir)
 
 	stream := sealedStreamOf(t, 64<<10)
 	streamLen := int64(stream.Len())
@@ -563,18 +546,15 @@ func TestSendRejectsDirectory(t *testing.T) {
 	}
 }
 
-// TestSpoolRemovesCorruptSidecar pins the reclaim: an unreadable
-// sidecar can never be pulled or swept, so items() deletes it and
+// TestSpoolRemovesCorruptDeposit pins the reclaim: an unreadable
+// deposit row can never be pulled or swept, so items() deletes it and
 // its blob instead of leaking them against the cap forever.
-func TestSpoolRemovesCorruptSidecar(t *testing.T) {
+func TestSpoolRemovesCorruptDeposit(t *testing.T) {
 	dir := t.TempDir()
 
-	sp, err := openSpool(dir, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := openTestSpool(t, dir)
 
-	if err := os.WriteFile(sp.metaPath("dead"), []byte("not json"), 0o600); err != nil {
+	if _, err := sp.store.db.Exec("INSERT INTO deposits (id, meta) VALUES ('dead', 'not json')"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -591,9 +571,12 @@ func TestSpoolRemovesCorruptSidecar(t *testing.T) {
 		t.Fatalf("items = %+v, want none", items)
 	}
 
-	for _, p := range []string{sp.metaPath("dead"), sp.blobPath("dead")} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s still on disk: %v", p, err)
-		}
+	if _, err := os.Stat(sp.blobPath("dead")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("blob still on disk: %v", err)
+	}
+
+	var n int
+	if err := sp.store.db.QueryRow("SELECT COUNT(*) FROM deposits").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("corrupt row not reclaimed: n=%d err=%v", n, err)
 	}
 }

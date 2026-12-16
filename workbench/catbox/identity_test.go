@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -11,7 +9,7 @@ import (
 	"tailscale.com/tailcfg"
 )
 
-// The stash address in identity.json stays raw: commands that never
+// The stash address in the identity row stays raw: commands that never
 // dial the stash never wait on the HTTPS resolution. The
 // relay-embedded form is a cache keyed by the raw address, consulted
 // only when dialing, and a failed dial drops it.
@@ -31,13 +29,10 @@ func TestStashAddrCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, err := os.ReadFile(filepath.Join(dir, "identity.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := openTestStore(t, dir)
 
 	var saved peerID
-	if err := json.Unmarshal(b, &saved); err != nil {
+	if err := st.loadKV("identity", &saved); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,10 +54,9 @@ func TestStashAddrCache(t *testing.T) {
 		Nodes:    []*tailcfg.DERPNode{{HostName: "derp.example", RegionID: 7}},
 	}}
 	resolved := ci.Addr()
-	cachePath := filepath.Join(dir, "stash-resolved.json")
 
 	// A cache keyed to a different raw address is never served.
-	if err := saveJSON(cachePath, stashAddrCache{Raw: "tcother", Resolved: resolved}); err != nil {
+	if err := st.saveKV("stash-resolved", stashAddrCache{Raw: "tcother", Resolved: resolved}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,7 +65,7 @@ func TestStashAddrCache(t *testing.T) {
 	}
 
 	// A matching cache is served to dial paths.
-	if err := saveJSON(cachePath, stashAddrCache{Raw: raw, Resolved: resolved}); err != nil {
+	if err := st.saveKV("stash-resolved", stashAddrCache{Raw: raw, Resolved: resolved}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -96,12 +90,7 @@ func TestResetPeer(t *testing.T) {
 		t.Fatalf("join: %v", err)
 	}
 
-	dir, err := peerDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := os.Stat(filepath.Join(dir, "identity.json")); err != nil {
+	if _, _, err := loadPeerID("", ""); err != nil {
 		t.Fatalf("identity not written: %v", err)
 	}
 

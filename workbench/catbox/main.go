@@ -301,7 +301,7 @@ func run() error {
 						return err
 					}
 
-					if err := saveJSON(filepath.Join(peerConfigDir(), "identity.json"), id); err != nil {
+					if err := savePeerID(id); err != nil {
 						return err
 					}
 

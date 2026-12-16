@@ -4,31 +4,49 @@ package main
 // overwrite their cache from every stash response.
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
-
 	"tailscale.com/types/key"
 )
 
-func rosterPath(dir string) string { return filepath.Join(dir, "roster.json") }
-
-// loadRoster reads members from path; a missing file is an empty roster.
-func loadRoster(path string) ([]member, error) {
-	var members []member
-	if err := loadJSON(path, &members); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-
-		return nil, err
+// cachedRoster reads the peer's roster cache from its database.
+// Missing or unreadable means empty: the stash stays the source of
+// truth, and the cache only saves a dial.
+func cachedRoster() []member {
+	dir, err := peerDir()
+	if err != nil {
+		return nil
 	}
 
-	return members, nil
+	st, err := openStore(dir)
+	if err != nil {
+		return nil
+	}
+
+	defer func() { _ = st.close() }()
+
+	members, err := st.loadMembers()
+	if err != nil {
+		return nil
+	}
+
+	return members
 }
 
-func saveRoster(path string, members []member) error { return saveJSON(path, members) }
+// cacheRoster writes the peer's roster cache, best-effort.
+func cacheRoster(members []member) {
+	dir, err := peerDir()
+	if err != nil {
+		return
+	}
+
+	st, err := openStore(dir)
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = st.close() }()
+
+	_ = st.replaceMembers(members)
+}
 
 func memberByName(members []member, name string) (member, bool) {
 	for _, m := range members {
@@ -89,32 +107,4 @@ func validName(name string) bool {
 	}
 
 	return true
-}
-
-// removeMember drops the named member, reporting whether it existed.
-func removeMember(members []member, name string) ([]member, bool) {
-	out := make([]member, 0, len(members))
-	found := false
-
-	for _, m := range members {
-		if m.Name == name {
-			found = true
-
-			continue
-		}
-
-		out = append(out, m)
-	}
-
-	return out, found
-}
-
-// loadJSON reads path into v.
-func loadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-
-	return json.Unmarshal(b, v)
 }

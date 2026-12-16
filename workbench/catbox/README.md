@@ -28,14 +28,50 @@ daemonless peers, everything end-to-end encrypted.
   decrypts as whole, and the receiver checks the sealed header's
   sender key against the roster entry for the claimed sender.
 - One file sent to N peers parks one shared body at the stash: the
-  per-recipient sealed header rides the sidecar, so a second target's
-  deposit moves ~117 bytes and each copy disappears as its target
-  pulls.
+  per-recipient sealed header rides the deposit's row in the stash's
+  database, so a second target's deposit moves ~117 bytes and each
+  copy disappears as its target pulls.
 - Membership is admin-controlled. The first member to join an empty
   mesh bootstraps as admin; every join after that must present a
   one-time invite code an admin minted (`catbox invite`, 24h TTL).
   Admins can also remove other members over the wire; the stash
   address alone is no longer a membership capability.
+
+## Storage
+
+All structured state lives in one SQLite database per directory
+(`modernc.org/sqlite`, WAL mode, so the stash-side commands can write
+while `serve` holds it open):
+
+- **stash data dir** (`--data` / `CATBOX_DATA`): `catbox.db` holds the
+  stash identity (`kv` row `identity`), the member roster (`members`),
+  minted invites (`invites`), and every parked deposit's metadata
+  (`deposits` — the sealed header and sizes as a JSON blob plus query
+  columns). The sealed bytes stay files in `spool/`: shared bodies
+  (`b-*.body`), headerless blobs (`<id>.blob`), and in-flight deposit
+  partials (`.part-b-*`) — they stream, resume at chunk offsets by
+  file size, and rename atomically, so a database would only hurt
+  them.
+- **peer config root** (`~/.config/catbox`): `catbox.db` holds the peer
+  identity (`kv` row `identity`), the roster cache (`members`), and
+  the resolved stash address (`kv` row `stash-resolved`). The Android
+  app reads the same database for its offline member list and name.
+
+Roster writes are single immediate transactions (join admits, checks
+the invite, and burns it atomically), so the old in-process roster
+mutex and the mtime-polling reload are gone: every message reads the
+shared database, and an out-of-band edit (`admin --data`, `remove
+--data`) is visible on the next message.
+
+**Transition.** The first run with this version imports the legacy
+JSON files (`identity.json`, `roster.json`, `invites.json`,
+`stash-resolved.json`, spool sidecars) into the database once, gated
+by a `migrated` marker; a corrupt legacy roster or invites file is
+quarantined (`.corrupt`) during the import, as boot always did. The
+legacy files are left in place, so rolling back to an older build
+restores the pre-migration state — anything written after the
+import lives only in the database. A later release deletes the JSON
+code paths and the files.
 
 ## Commands
 
@@ -65,10 +101,10 @@ catbox help
   `~/Library/Application Support/catbox/stash` on macOS; separate
   from the peer files in the config root, so the two identities
   never collide); the tailcat address is stable for the life of that
-  directory. A corrupt `roster.json` or `invites.json` is quarantined
-  (`.corrupt`) at boot and serve starts empty, never bricked —
-  members rejoin with invites, the first rejoin bootstraps as admin
-  again. Logs never contain the address or any key material.
+  directory. A corrupt database is quarantined (`catbox.db.corrupt`)
+  at boot and serve starts empty, never bricked — members rejoin
+  with invites, the first rejoin bootstraps as admin again. Logs
+  never contain the address or any key material.
 - `addr` prints the stash's tailcat address from its data dir:
   `kubectl -n catbox exec deploy/catbox-main -- catbox addr`. Run inside the
   cluster; the address is a bearer capability, treat it like a
@@ -198,8 +234,9 @@ catbox help
 
 Deployed as the `catbox` umbrella chart (`k8s-apps/catbox`): a
 single-replica Deployment (strategy `Recreate`, so the pod name is
-`catbox-main-<hash>`) with one PVC at `/data` (identity, roster, spool
-— the only irreplaceable file is `identity.json`), health on
+`catbox-main-<hash>`) with one PVC at `/data` (the database, the
+spool files — the only irreplaceable state is the identity row in
+`catbox.db`), health on
 `:38081` at `/healthz`. The health listener also serves Prometheus
 gauges at
 `/metrics`: `catbox_spool_items`, `catbox_spool_bytes`,
