@@ -48,6 +48,12 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 
+	// Linux's os.UserConfigDir prefers XDG_CONFIG_HOME over HOME, and
+	// CI runners export it to one shared path — every test would then
+	// see every other test's roster and identity caches. Unset it so
+	// the per-test HOME scopes the config dir.
+	_ = os.Unsetenv("XDG_CONFIG_HOME")
+
 	if root, err := os.MkdirTemp("/tmp", "catbox-test-"); err == nil {
 		_ = os.Setenv("TMPDIR", root)
 		code := m.Run()
