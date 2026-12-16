@@ -23,11 +23,20 @@ data:
       name=${name%.db}
       tmp="$out/$name.part"
       rm -f "$tmp"
-      if ! source_pages=$(sqlite3 -readonly "$src" 'PRAGMA page_count;' 2>/dev/null); then
+      if ! source_pages=$(sqlite3 -readonly -cmd '.timeout 120000' "$src" 'PRAGMA page_count;' 2>/dev/null); then
         echo "cannot read $src, refusing to dump it" >&2
         return 1
       fi
-      sqlite3 -readonly -cmd '.timeout 30000' "$src" ".backup '$tmp'" || true
+      attempt=0
+      until sqlite3 -readonly -cmd '.timeout 120000' -cmd '.bail on' "$src" ".backup '$tmp'"; do
+        rm -f "$tmp"
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 3 ]; then
+          echo "dump of $src failed after $attempt attempts" >&2
+          return 1
+        fi
+        sleep $((attempt * 60))
+      done
       if [ ! -s "$tmp" ]; then
         echo "dump of $src is empty" >&2
         rm -f "$tmp"

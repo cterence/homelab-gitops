@@ -2,7 +2,7 @@ apiVersion: v2
 name: sqlite-dump
 description: Verified SQLite dumps of PVC databases, taken before Velero runs
 type: application
-version: 0.1.0
+version: 0.1.1
 dependencies:
   - name: app-template
     alias: dump
