@@ -134,6 +134,7 @@ app-template:
         spec:
           groups:
             - name: cnpg-restore-test
+              # Range functions: the collector expires pushed series after 180m, but the CronJob runs every 24h.
               rules:
                 - alert: CNPGRestoreTestFailed
                   expr: cnpg_restore_test_failure > 0
@@ -145,7 +146,7 @@ app-template:
                     description: >-
                       At least one CNPG cluster failed restore verification in the daily test.
                 - alert: CNPGRestoreTestStale
-                  expr: time() - cnpg_restore_test_last_completion_timestamp > 108000
+                  expr: time() - max_over_time(cnpg_restore_test_last_completion_timestamp[31h]) > 108000
                   for: 10m
                   labels:
                     severity: warning
@@ -154,11 +155,12 @@ app-template:
                     description: >-
                       The daily CNPG restore test CronJob has not completed a run in over 30 hours.
                 - alert: CNPGRestoreTestAbsent
-                  expr: absent(cnpg_restore_test_last_completion_timestamp)
+                  expr: absent_over_time(cnpg_restore_test_last_completion_timestamp[31h])
                   for: 10m
                   labels:
                     severity: warning
                   annotations:
                     summary: CNPG restore test metrics are missing
                     description: >-
-                      The CNPG restore test has not exported any completion metrics. The CronJob may be disabled or failing before metrics are pushed.
+                      The CNPG restore test has not exported any completion metrics in the last 31 hours.
+                      The CronJob may be disabled or failing before metrics are pushed.

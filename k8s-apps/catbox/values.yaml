@@ -89,4 +89,4 @@ dump:
     - /src/catbox.db
   persistence:
     config:
-      existingClaim: catbox-data
+      existingClaim: catbox
