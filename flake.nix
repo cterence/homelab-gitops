@@ -31,7 +31,7 @@
       version = self.shortRev or self.dirtyShortRev or "dev";
 
       # Single occurrence: nix-update-hash refuses hashes that appear twice.
-      vendorHash = "sha256-jdQ780EkuQHT0W03JEUNIdt3wPuQjCioYI31NERJzUM=";
+      vendorHash = "sha256-y/ZmcOH8Bw67eZsJT4LHH4XMpXVj7re7BWI/Pyz6jlY=";
 
       supportedSystems = [
         "x86_64-linux"
