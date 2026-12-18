@@ -3,7 +3,7 @@ module github.com/cterence/homelab-gitops/workbench/toplist
 go 1.27.1
 
 require (
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/urfave/cli/v3 v3.15.2
 	golang.org/x/sync v0.25.0
 	modernc.org/sqlite v1.64.0
 )

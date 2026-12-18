@@ -3,7 +3,7 @@ module github.com/cterence/homelab-gitops/workbench/pv-migrate
 go 1.26.0
 
 require (
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/urfave/cli/v3 v3.15.2
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
