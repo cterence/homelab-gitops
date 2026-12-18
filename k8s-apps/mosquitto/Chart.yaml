@@ -6,4 +6,4 @@ version: 0.1.0
 dependencies:
   - name: mosquitto
     repository: oci://oci.trueforge.org/truecharts
-    version: 21.1.0
+    version: 21.2.0
