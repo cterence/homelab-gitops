@@ -7,7 +7,7 @@ require (
 	github.com/urfave/cli/v3 v3.15.2
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
-	tailscale.com v1.106.4
+	tailscale.com v1.106.6
 )
 
 require (
@@ -17,7 +17,7 @@ require (
 	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/creachadair/msync v0.10.1 // indirect
-	github.com/creack/pty v1.1.24 // indirect
+	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8 // indirect
 	github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
