@@ -19,7 +19,7 @@ app-template:
         main:
           image:
             repository: registry.snow-delta.ts.net/toplist
-            tag: "22"
+            tag: "23"
             pullPolicy: IfNotPresent
           envFrom:
             - secretRef:
