@@ -5,10 +5,9 @@ package main
 // in the peer config dir. Sealed bodies, blobs, and deposit partials
 // stay files in the spool dir; only their metadata moves here.
 //
-// Transition: openStore imports the legacy JSON files once (gated by
-// the 'migrated' key) and leaves them in place, so rolling back to an
-// older build restores the pre-migration state. A later release drops
-// the JSON paths entirely.
+// Directories migrated by the previous release carry a 'migrated'
+// marker; their leftover JSON files are removed on open (see
+// removeLegacyFiles).
 
 import (
 	"database/sql"
@@ -17,7 +16,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -67,8 +65,9 @@ CREATE INDEX IF NOT EXISTS deposits_body ON deposits(frm, sha, plain);
 CREATE INDEX IF NOT EXISTS deposits_sha ON deposits(sha);
 `
 
-// openStore opens dir's database, creates the schema, and runs the
-// one-time legacy import when the 'migrated' marker is absent.
+// openStore opens dir's database and creates the schema. A directory
+// carrying the 'migrated' marker (set by the previous release's
+// import) gets its leftover legacy JSON files removed.
 func openStore(dir string) (*store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", dir, err)
@@ -92,13 +91,9 @@ func openStore(dir string) (*store, error) {
 	st := &store{db: db, dir: dir}
 
 	var marker string
-	if err := st.loadKV("migrated", &marker); errors.Is(err, errNoRow) {
-		if err := st.importLegacy(); err != nil {
-			_ = db.Close()
-
-			return nil, legacyError{err}
-		}
-	} else if err != nil {
+	if err := st.loadKV("migrated", &marker); err == nil {
+		st.removeLegacyFiles()
+	} else if !errors.Is(err, errNoRow) {
 		_ = db.Close()
 
 		return nil, err
@@ -604,179 +599,42 @@ func (s *store) depositBodyInUse(frm, sha string, plain int64) (bool, error) {
 	return err == nil, err
 }
 
-// importLegacy copies the pre-SQLite JSON files into the database once.
-// Files stay in place; the 'migrated' marker gates the import, and
-// INSERT OR IGNORE keeps a re-run from clobbering newer rows.
-func (s *store) importLegacy() error {
-	if err := s.importIdentity(); err != nil {
-		return err
-	}
+// removeLegacyFiles deletes the pre-SQLite JSON files a migrated
+// directory may still hold: the config-root files and the spool
+// sidecars (one <id>.json per parked deposit, now rows in deposits).
+// Best-effort and silent unless something was actually removed or a
+// remove failed — a leftover file is harmless, a failed open is not.
+func (s *store) removeLegacyFiles() {
+	removed := 0
 
-	if err := s.importRoster(); err != nil {
-		return err
-	}
-
-	if err := s.importInvites(); err != nil {
-		return err
-	}
-
-	if err := s.importResolved(); err != nil {
-		return err
-	}
-
-	if err := s.importSidecars(); err != nil {
-		return err
-	}
-
-	return s.saveKV("migrated", "1")
-}
-
-// importIdentity copies identity.json verbatim: syntax-valid JSON only,
-// so a corrupt file fails the open exactly like the old parse did.
-// Type mismatches surface at load time, as they always did.
-func (s *store) importIdentity() error {
-	b, err := os.ReadFile(filepath.Join(s.dir, "identity.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("reading legacy identity: %w", err)
-	}
-
-	if !json.Valid(b) {
-		return errors.New("parsing legacy identity.json: invalid JSON")
-	}
-
-	_, err = s.db.Exec("INSERT OR IGNORE INTO kv (key, value) VALUES ('identity', ?)", string(b))
-
-	return err
-}
-
-func (s *store) importRoster() error {
-	path := filepath.Join(s.dir, "roster.json")
-
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("reading legacy roster: %w", err)
-	}
-
-	var members []member
-	if err := json.Unmarshal(b, &members); err != nil {
-		// Same quarantine bootRoster always did.
-		if rerr := os.Rename(path, path+".corrupt"); rerr != nil {
-			return fmt.Errorf("quarantining corrupt roster: %w", rerr)
-		}
-
-		return nil
-	}
-
-	for _, m := range members {
-		args, err := memberArgs(m)
-		if err != nil {
-			return err
-		}
-
-		if _, err := s.db.Exec("INSERT OR IGNORE INTO members (name, key, dial_key, addr, admin, joined) VALUES (?, ?, ?, ?, ?, ?)", args...); err != nil {
-			return err
+	for _, name := range []string{"identity.json", "roster.json", "invites.json", "stash-resolved.json"} {
+		path := filepath.Join(s.dir, name)
+		if err := os.Remove(path); err == nil {
+			removed++
+		} else if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "catbox: removing legacy %s: %v\n", path, err)
 		}
 	}
 
-	return nil
-}
-
-func (s *store) importInvites() error {
-	path := filepath.Join(s.dir, "invites.json")
-
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("reading legacy invites: %w", err)
-	}
-
-	var invites []invite
-	if err := json.Unmarshal(b, &invites); err != nil {
-		if rerr := os.Rename(path, path+".corrupt"); rerr != nil {
-			return fmt.Errorf("quarantining corrupt invites: %w", rerr)
-		}
-
-		return nil
-	}
-
-	for _, iv := range invites {
-		if _, err := s.db.Exec("INSERT OR IGNORE INTO invites (code, expires) VALUES (?, ?)", iv.Code, iv.Expires); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func (s *store) importResolved() error {
-	b, err := os.ReadFile(filepath.Join(s.dir, "stash-resolved.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("reading legacy stash-resolved: %w", err)
-	}
-
-	if !json.Valid(b) {
-		return nil // the old code ignored an unparseable cache
-	}
-
-	_, err = s.db.Exec("INSERT OR IGNORE INTO kv (key, value) VALUES ('stash-resolved', ?)", string(b))
-
-	return err
-}
-
-// importSidecars copies spool sidecar metas into the deposits table. A
-// corrupt sidecar is reclaimed with its blob, like items() always did.
-func (s *store) importSidecars() error {
 	dir := filepath.Join(s.dir, "spool")
 
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	if err == nil {
+		for _, e := range entries {
+			if filepath.Ext(e.Name()) != ".json" {
+				continue
+			}
 
-	if err != nil {
-		return fmt.Errorf("reading legacy spool: %w", err)
-	}
-
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) != ".json" {
-			continue
-		}
-
-		id := strings.TrimSuffix(e.Name(), ".json")
-		path := filepath.Join(dir, e.Name())
-
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-
-		m := spoolMeta{}
-		if err := json.Unmarshal(b, &m); err != nil {
-			_ = os.Remove(path)
-			_ = os.Remove(filepath.Join(dir, id+".blob"))
-
-			continue
-		}
-
-		if err := s.saveDeposit(m); err != nil {
-			return err
+			path := filepath.Join(dir, e.Name())
+			if err := os.Remove(path); err == nil {
+				removed++
+			} else {
+				fmt.Fprintf(os.Stderr, "catbox: removing legacy sidecar %s: %v\n", path, err)
+			}
 		}
 	}
 
-	return nil
+	if removed > 0 {
+		fmt.Fprintf(os.Stderr, "catbox: removed %d legacy JSON file(s) from %s\n", removed, s.dir)
+	}
 }
