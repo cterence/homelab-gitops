@@ -21,7 +21,7 @@ dump:
         dump:
           image:
             repository: keinos/sqlite3
-            tag: 3.54.1@sha256:7a27ea1dab16aa5d8e67a7ed5e173f8d292e2306b421fbfc83c9712fa209b78c
+            tag: 3.55.0@sha256:0138718854c2b65d4134b2f835e9feede6245f72064efbc86a0dc702f7850329
           command:
             - /bin/sh
             - /scripts/dump.sh
