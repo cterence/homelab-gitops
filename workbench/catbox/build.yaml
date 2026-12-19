@@ -1,4 +1,4 @@
 image: catbox
-tag: &version "106"
+tag: &version "107"
 buildArgs:
   VERSION: *version
