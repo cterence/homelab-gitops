@@ -199,6 +199,8 @@ cnpg-cluster-blue:
   version:
     postgresql: "18"
   cluster:
+    annotations:
+      cnpg.io/hibernation: "on"
     instances: 1
     imageCatalogRef:
       kind: ImageCatalog
@@ -212,17 +214,7 @@ cnpg-cluster-blue:
     logLevel: "info"
     roles: []
     monitoring:
-      enabled: true
-      podMonitor:
-        enabled: true
-      prometheusRule:
-        excludeRules:
-          - CNPGClusterLogicalReplicationErrorsCritical
-          - CNPGClusterLogicalReplicationErrors
-          - CNPGClusterLogicalReplicationStoppedCritical
-          - CNPGClusterLogicalReplicationStopped
-          - CNPGClusterHACritical
-          - CNPGClusterHAWarning
+      enabled: false
     postgresql:
       shared_preload_libraries:
         - "vchord.so"
@@ -256,11 +248,6 @@ cnpg-cluster-blue:
       compression: gzip
       encryption: ""
       jobs: 2
-    scheduledBackups:
-      - name: daily-backup
-        schedule: "0 0 1 * * *"
-        backupOwnerReference: self
-        method: plugin
-        pluginConfiguration:
-          name: barman-cloud.cloudnative-pg.io
+    # hibernated: scheduled backups would fail daily against a hibernated cluster (cnpg#8508)
+    scheduledBackups: []
     retentionPolicy: "7d"
