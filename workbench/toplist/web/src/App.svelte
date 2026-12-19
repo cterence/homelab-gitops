@@ -108,7 +108,10 @@
     </div>
   </nav>
   {#if view === 'lists'}
-    <Lists on:open={(e) => openList(e.detail)} />
+    <Lists
+      on:open={(e) => openList(e.detail)}
+      on:rank={(e) => { list = e.detail; go('#/list/' + e.detail.id + '/match') }}
+    />
   {:else if view === 'list' && list}
     <ListView bind:list on:back={() => go('#/')} on:rank={() => go('#/list/' + list.id + '/match')} />
   {:else}

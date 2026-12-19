@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Equal, Pause, Play, SkipForward, Undo2, X } from '@lucide/svelte'
+  import { Equal, Pause, Play, SkipForward, Trophy, Undo2, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { needsSeek } from './playback.js'
 
@@ -22,6 +22,7 @@
   let pausing = false
   let winningSide = null
   let audioBlocked = false
+  let celebrating = false
 
   // two decks of audio elements: the active one plays the current pair,
   // the idle one loads the next pair silently so the audible handoff is a
@@ -342,6 +343,8 @@
     streak = res.stable_streak
     if (res.done) {
       pauseAll()
+      celebrating = true
+      await sleep(1800)
       dispatch('finished')
       busy = false
       return
@@ -485,6 +488,12 @@
     </span>
   </header>
 
+  {#if list.status === 'active'}
+    <div class="progress" role="progressbar" aria-valuenow={streak} aria-valuemin={0} aria-valuemax={list.stable_limit}>
+      <div class="progress-bar" style={`width: ${(streak / list.stable_limit) * 100}%`}></div>
+    </div>
+  {/if}
+
   <main class:swapping>
     {#if !left}
       <div class="loading" role="status" aria-label="Loading first match">
@@ -538,6 +547,16 @@
 
   {#if audioBlocked}
     <button class="btn primary unmute" on:click={startAudio}><Play size={18} /> Tap to start audio</button>
+  {/if}
+
+  {#if celebrating}
+    <div class="celebrate">
+      <div class="celebrate-inner">
+        <Trophy size={48} class="celebrate-icon" />
+        <p class="celebrate-title">Toplist complete</p>
+        <p class="muted">{matches} matches played</p>
+      </div>
+    </div>
   {/if}
 
   {#each [0, 1] as d}
@@ -603,6 +622,16 @@
     gap: 8px;
     padding: 10px 16px;
     font-size: 14px;
+  }
+  .progress {
+    height: 3px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.4s ease;
   }
   header button {
     width: 44px;
@@ -689,6 +718,43 @@
     padding: 14px 24px;
     border-radius: 999px;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  }
+  .celebrate {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 40;
+    animation: fadein 0.3s ease;
+  }
+  .celebrate-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    animation: pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .celebrate-icon {
+    color: var(--accent);
+    animation: bounce 0.6s ease infinite alternate;
+  }
+  .celebrate-title {
+    font-family: var(--display);
+    font-size: 28px;
+    font-weight: 700;
+    margin: 0;
+  }
+  @keyframes fadein {
+    from { opacity: 0; }
+  }
+  @keyframes pop {
+    from { transform: scale(0.6); opacity: 0; }
+  }
+  @keyframes bounce {
+    from { transform: translateY(0); }
+    to { transform: translateY(-8px); }
   }
   .half {
     flex: 1;

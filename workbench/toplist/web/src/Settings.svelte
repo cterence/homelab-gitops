@@ -160,10 +160,7 @@
   <section class="card">
     <h2>Jellyfin</h2>
     {#if jfConnected}
-      <p class="connected">Connected as {settings.jellyfin.user || 'user'} at {settings.jellyfin.url}</p>
-      <p class="muted">Log in again to change server or account.</p>
-    {:else}
-      <p class="muted">Your library streams directly from Jellyfin.</p>
+      <p class="connected">{settings.jellyfin.user || 'user'} @ {settings.jellyfin.url}</p>
     {/if}
     <div class="field">
       <label for="jfurl">Server URL</label>
@@ -174,13 +171,13 @@
         disabled={settings?.jellyfin?.locked}
       />
       {#if settings?.jellyfin?.locked}
-        <p class="muted">Set by the deployment; the browser cannot change it.</p>
+        <p class="muted">Set by deployment.</p>
       {/if}
     </div>
 
     {#if qc}
       <div class="qc">
-        <p>Open Jellyfin, then enter this code under your user menu → Quick Connect:</p>
+        <p>Enter this code in Jellyfin → Quick Connect:</p>
         <p class="code">{qc.code}</p>
         <p class="muted" role="status">Waiting for approval…</p>
         <button class="btn" type="button" on:click={cancelQuickConnect}>Cancel</button>
@@ -229,7 +226,7 @@
     {#if lastfmConnected}
       <p class="connected">Last.fm connected as {settings.lastfm.user}</p>
     {/if}
-    <p class="muted">Koito is the default pool source; Last.fm is an alternative.</p>
+
     <form on:submit|preventDefault={saveStats}>
       <div class="grid">
         <div class="field">
@@ -241,7 +238,7 @@
             disabled={settings?.koito?.locked}
           />
           {#if settings?.koito?.locked}
-            <p class="muted">Set by the deployment; the browser cannot change it.</p>
+            <p class="muted">Set by deployment.</p>
           {/if}
         </div>
         <div class="field">
@@ -277,10 +274,7 @@
 
   <section class="card">
     <h2>Hand matches</h2>
-    <p class="muted">
-      Chart entries matched by hand. Every pull resolves them before searching,
-      so a wrong one silently overrides the match.
-    </p>
+
     {#if pinsErr}<p class="error" role="alert">{pinsErr}</p>{/if}
     {#each pins as p (p.title + '\u0000' + p.artist)}
       <div class="pinrow">
