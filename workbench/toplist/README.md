@@ -141,6 +141,19 @@ embedded when it started.
 `--token dev` and a database in the gitignored `.dev/`, plus vite on :5173
 proxying `/api` to it.
 
+### Match transition performance
+
+`e2e/` holds a Playwright harness that measures the match transition:
+timing marks, per-request bandwidth, and cover-load timing. See
+`e2e/README.md`. Add `?debug=1` to the URL (or set
+`localStorage.toplist_debug = '1'`) for console timing marks from
+`web/src/debug.js` — inactive and zero-overhead otherwise.
+
+Audio is rate-limited server-side (`passthroughAudio` in `api.go`): a 48KB
+burst for fast start, then 48KB/s (~2x the 192kbps stream). This stops the
+browser buffer-filling entire songs. Cover art is requested at `?w=600`
+with `format=jpg&q=75` — PNG sources can be 10x larger at the same size.
+
 ## Schema
 
 `schema.sql` is embedded and replayed at every start. It only holds

@@ -1,0 +1,8 @@
+{
+  "name": "toplist-e2e",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}
