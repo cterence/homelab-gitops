@@ -18,8 +18,10 @@ cleans up the temporary clusters, and pushes the results as OTLP metrics.
 
 3. **Restore** — For each cluster (bounded by concurrency), creates an
    ObjectStore and a Cluster CR with `bootstrap.recovery` pointing to the
-   source backup. Uses a dedicated StorageClass with `reclaimPolicy: Delete`
-   so no PVs are orphaned.
+   source backup. The postgres major version comes from the source's
+   `imageCatalogRef`, or is parsed from its `imageName` tag when the cluster
+   pins an image directly. Uses a dedicated StorageClass with
+   `reclaimPolicy: Delete` so no PVs are orphaned.
 
 4. **Verify** — Execs into the restored postgres pod, lists all application
    databases (excluding `postgres`, `template0`, `template1`), and compares
