@@ -33,6 +33,9 @@ spec:
     major: 19
   imagePullPolicy: IfNotPresent
   immediateShutdownTimeout: 30
+  inheritedMetadata:
+    annotations:
+      backup.velero.io/backup-volumes-excludes: ext-vchord
   instances: 1
   logLevel: info
   maxSyncReplicas: 0
