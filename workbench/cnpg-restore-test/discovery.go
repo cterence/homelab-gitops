@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -124,8 +125,10 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 	}
 
 	// Get postgres major version
-	imageCatalogRef, _ := spec["imageCatalogRef"].(map[string]any)
-	major, _ := imageCatalogRef["major"].(int64)
+	major, err := majorVersion(spec)
+	if err != nil {
+		return nil, fmt.Errorf("determining postgres major version: %w", err)
+	}
 
 	// Get database name from bootstrap.initdb.database
 	bootstrap, _ := spec["bootstrap"].(map[string]any)
@@ -178,6 +181,51 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 		ObjectStoreName: objectStoreName,
 		ObjectStoreSpec: objStoreSpec,
 	}, nil
+}
+
+// majorVersion returns the postgres major version declared by the cluster,
+// from imageCatalogRef.major or parsed from a directly pinned imageName.
+func majorVersion(spec map[string]any) (int64, error) {
+	imageCatalogRef, _ := spec["imageCatalogRef"].(map[string]any)
+	if major, _ := imageCatalogRef["major"].(int64); major != 0 {
+		return major, nil
+	}
+
+	imageName, _ := spec["imageName"].(string)
+	if imageName == "" {
+		return 0, errors.New("neither imageCatalogRef nor imageName set")
+	}
+
+	return parseMajorFromImage(imageName)
+}
+
+// parseMajorFromImage extracts the postgres major version from an image
+// reference tag, e.g. "…/postgresql:19.0-standard-trixie@sha256:…" -> 19.
+func parseMajorFromImage(imageName string) (int64, error) {
+	ref := strings.SplitN(imageName, "@", 2)[0]
+
+	colon := strings.LastIndex(ref, ":")
+	if colon <= strings.LastIndex(ref, "/") {
+		return 0, fmt.Errorf("no tag in image reference %q", imageName)
+	}
+
+	tag := ref[colon+1:]
+
+	end := 0
+	for end < len(tag) && tag[end] >= '0' && tag[end] <= '9' {
+		end++
+	}
+
+	if end == 0 {
+		return 0, fmt.Errorf("no major version in tag %q", tag)
+	}
+
+	major, err := strconv.ParseInt(tag[:end], 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parsing major version from tag %q: %w", tag, err)
+	}
+
+	return major, nil
 }
 
 // parseStorageBytes converts a Kubernetes quantity string (e.g., "5Gi") to bytes.

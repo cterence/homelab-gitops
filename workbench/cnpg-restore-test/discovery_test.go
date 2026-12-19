@@ -245,3 +245,68 @@ func TestMatchClusterFilter(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverClustersImageName(t *testing.T) {
+	store := newObjectStoreObj("immich", "immich-object-store")
+
+	green := newClusterObj("immich", "immich-cnpg-cluster-green", "immich-object-store", "immich", "5Gi", 17)
+	unstructured.RemoveNestedField(green.Object, "spec", "imageCatalogRef")
+	_ = unstructured.SetNestedField(green.Object, "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie", "spec", "imageName")
+	greenBackup := newBackupObj("immich", "immich-backup-green", "immich-cnpg-cluster-green", "completed")
+
+	blue := newClusterObj("immich", "immich-cnpg-cluster-blue", "immich-object-store", "immich", "5Gi", 17)
+	unstructured.RemoveNestedField(blue.Object, "spec", "imageCatalogRef")
+
+	blueBackup := newBackupObj("immich", "immich-backup-blue", "immich-cnpg-cluster-blue", "completed")
+
+	c := &Client{dynamic: dynamicfake.NewSimpleDynamicClient(discoveryScheme(), store, green, blue, greenBackup, blueBackup)}
+
+	clusters, err := c.DiscoverClusters(context.Background(), Config{})
+	if err != nil {
+		t.Fatalf("DiscoverClusters: %v", err)
+	}
+
+	if len(clusters) != 1 {
+		t.Fatalf("discovered %d clusters, want 1 (blue declares no version)", len(clusters))
+	}
+
+	if clusters[0].Name != "immich-cnpg-cluster-green" {
+		t.Errorf("discovered cluster = %q, want immich-cnpg-cluster-green", clusters[0].Name)
+	}
+
+	if clusters[0].MajorVersion != 19 {
+		t.Errorf("MajorVersion = %d, want 19 parsed from imageName", clusters[0].MajorVersion)
+	}
+}
+
+func TestParseMajorFromImage(t *testing.T) {
+	tests := []struct {
+		name      string
+		imageName string
+		want      int64
+		wantErr   bool
+	}{
+		{"catalog-style tag", "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie", 19, false},
+		{"digest-pinned tag", "ghcr.io/cloudnative-pg/postgresql:19.0-202612140810-standard-trixie@sha256:9955fe9f", 19, false},
+		{"plain minor tag", "ghcr.io/cloudnative-pg/postgresql:17.4", 17, false},
+		{"major only tag", "postgresql:16", 16, false},
+		{"registry with port", "registry:5000/postgresql:18.3", 18, false},
+		{"no tag", "ghcr.io/cloudnative-pg/postgresql", 0, true},
+		{"digest only", "ghcr.io/cloudnative-pg/postgresql@sha256:9955fe9f", 0, true},
+		{"non-numeric tag", "ghcr.io/cloudnative-pg/postgresql:latest", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseMajorFromImage(tt.imageName)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("parseMajorFromImage(%q) error = %v, wantErr %v", tt.imageName, err, tt.wantErr)
+				return
+			}
+
+			if got != tt.want {
+				t.Errorf("parseMajorFromImage(%q) = %d, want %d", tt.imageName, got, tt.want)
+			}
+		})
+	}
+}
