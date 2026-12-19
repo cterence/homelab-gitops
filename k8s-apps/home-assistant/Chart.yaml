@@ -7,7 +7,3 @@ dependencies:
   - name: home-assistant
     repository: oci://oci.trueforge.org/truecharts
     version: 33.4.2
-  - name: cluster
-    alias: cnpg-cluster
-    repository: https://cloudnative-pg.github.io/charts
-    version: 0.9.0

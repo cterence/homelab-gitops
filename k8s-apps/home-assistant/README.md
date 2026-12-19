@@ -1,10 +1,8 @@
 # home-assistant
 
-Home Assistant on a CloudNativePG cluster (`cnpg-cluster` in `values.yaml`,
-PostgreSQL major pinned in values via the `postgresql` ClusterImageCatalog).
-CNPG backups go to the garage `cnpg-backups` bucket (see
-`terraform/secrets/README.md`).
+Home Assistant uses SQLite for its recorder database. Database dumps are
+configured under `dump` in `values.yaml`.
 
-The one-time migration from the truecharts-managed cluster to the official
-cloudnative-pg chart (logical replication, sequence resync) is recorded in
+The earlier migration from the truecharts-managed CloudNativePG cluster to the
+official cloudnative-pg chart is recorded in
 [`docs/runbooks/home-assistant-postgres-migration.md`](../../docs/runbooks/home-assistant-postgres-migration.md).
