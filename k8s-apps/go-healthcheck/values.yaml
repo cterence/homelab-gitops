@@ -20,7 +20,7 @@ urls:
   - https://slskd.terence.cloud/health
 
 cnpgClusters:
-  - name: immich-cnpg-cluster-blue
+  - name: immich-cnpg-cluster-green
     namespace: immich
   - name: niks3-cnpg-cluster
     namespace: niks3
