@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Equal, Pause, Play, SkipForward, Trophy, Undo2, X } from '@lucide/svelte'
+  import { CircleHelp, Equal, Pause, Play, SkipForward, Trophy, Undo2, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { needsSeek } from './playback.js'
   import { mark } from './debug.js'
@@ -24,6 +24,7 @@
   let winningSide = null
   let audioBlocked = false
   let celebrating = false
+  let showHelp = false
 
   // two decks of audio elements: the active one plays the current pair,
   // the idle one loads the next pair silently so the audible handoff is a
@@ -268,8 +269,17 @@
 
     const elL = els[next][0]
     const elR = els[next][1]
-    elL.volume = 0
-    elR.volume = 0
+
+    // clear both srcs first: this deck was active before and its elements
+    // still hold the previous pair's URLs. without this, playSide sees a
+    // non-empty src and keeps the stale one — wrong song plays.
+    for (const el of [elL, elR]) {
+      if (!el) continue
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+      el.volume = 0
+    }
     ensureAudioGraph()
 
     // Determine the playing side NOW so only that side gets a src and
@@ -278,9 +288,11 @@
     const firstSide = Math.random() < 0.5 ? 'left' : 'right'
     const firstIdx = firstSide === 'left' ? 0 : 1
     const firstEl = firstIdx === 0 ? elL : elR
-    firstEl.src = decks[next][firstSide].src
-    firstEl.preload = 'auto'
-    firstEl.load()
+    if (firstEl) {
+      firstEl.src = decks[next][firstSide].src
+      firstEl.preload = 'auto'
+      firstEl.load()
+    }
     mark('pair:src-set')
 
     // fade out the old pair first, swap covers while invisible, then start
@@ -295,12 +307,14 @@
     activeDeck = next
     playing = firstSide
 
-    firstEl.play()
-      .then(() => { audioBlocked = false; mark('pair:audio-playing') })
-      .catch((why) => {
-        if (why?.name === 'NotAllowedError') audioBlocked = true
-        console.warn('play blocked:', why.name)
-      })
+    if (firstEl) {
+      firstEl.play()
+        .then(() => { audioBlocked = false; mark('pair:audio-playing') })
+        .catch((why) => {
+          if (why?.name === 'NotAllowedError') audioBlocked = true
+          console.warn('play blocked:', why.name)
+        })
+    }
     pausedNow = false
     swapping = false
     mark('pair:fade-in-start')
@@ -351,7 +365,12 @@
     }
     winningSide = side
     mark('choose:win-start')
-    await Promise.all([loadMatch([left.id, right.id]), sleep(side === 'tie' ? 400 : 500)])
+    try {
+      await Promise.all([loadMatch([left.id, right.id]), sleep(side === 'tie' ? 400 : 500)])
+    } catch (e) {
+      console.error('choose: loadMatch failed:', e)
+      err = e.message
+    }
     mark('choose:done')
     winningSide = null
     busy = false
@@ -360,7 +379,12 @@
   async function skip() {
     if (busy || !left) return
     busy = true
-    await loadMatch([left.id, right.id])
+    try {
+      await loadMatch([left.id, right.id])
+    } catch (e) {
+      console.error('skip: loadMatch failed:', e)
+      err = e.message
+    }
     busy = false
   }
 
@@ -378,17 +402,34 @@
         const next = 1 - activeDeck
         decks[next] = { left: withSrc(res.left), right: withSrc(res.right) }
         await tick()
-        els[next][0].volume = 0
-        els[next][1].volume = 0
+
+        // same stale-src bug as presentPair: clear both, set one explicitly
+        const elL = els[next][0]
+        const elR = els[next][1]
+        for (const el of [elL, elR]) {
+          if (!el) continue
+          el.pause()
+          el.removeAttribute('src')
+          el.load()
+          el.volume = 0
+        }
+
+        const side = Math.random() < 0.5 ? 'left' : 'right'
+        const el = side === 'left' ? elL : elR
+        if (el) {
+          el.src = decks[next][side].src
+          el.preload = 'auto'
+          el.load()
+        }
+
         swapping = true
         await sleep(FADE_MS)
         activeDeck = next
         left = decks[next].left
         right = decks[next].right
         swapping = false
-        // the restored match plays a random side, like any other handoff
         pausedNow = false
-        playSide(Math.random() < 0.5 ? 'left' : 'right')
+        playSide(side)
       } else {
         await loadMatch()
       }
@@ -589,17 +630,39 @@
       <button class="btn" on:click={() => choose('tie')} title="Tie (T)" aria-label="Tie">
         <Equal size={24} />
       </button>
+      <button class="btn help-btn" on:click={() => (showHelp = true)} title="Help" aria-label="Help">
+        <CircleHelp size={24} />
+      </button>
     </div>
-    <p class="muted hint">Tap a cover to play it, tap again to keep it.</p>
-    <p class="muted keys">
-      <span><kbd>←</kbd><kbd>→</kbd> play</span>
-      <span><kbd>space</kbd> pause</span>
-      <span><kbd>S</kbd> skip</span>
-      <span><kbd>T</kbd> tie</span>
-      <span><kbd>U</kbd> undo</span>
-    </p>
     {#if err}<p class="error" role="alert">{err}</p>{/if}
   </footer>
+
+  {#if showHelp}
+    <div
+      class="overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Help"
+      tabindex="-1"
+      on:click|self={() => (showHelp = false)}
+      on:keydown={(e) => e.key === 'Escape' && (showHelp = false)}
+    >
+      <div class="card helpcard">
+        <h2>How it works</h2>
+        <p>Tap a cover to play it. Tap again to pick it as the winner.</p>
+        <p>The less-played songs come up more often. The list finishes when the top {list.top_n} stops changing.</p>
+        <div class="helpkeys">
+          <span><kbd>←</kbd><kbd>→</kbd> play side</span>
+          <span><kbd>space</kbd> pause</span>
+          <span><kbd>S</kbd> skip</span>
+          <span><kbd>T</kbd> tie</span>
+          <span><kbd>U</kbd> undo</span>
+          <span><kbd>Esc</kbd> exit</span>
+        </div>
+        <button class="btn primary" on:click={() => (showHelp = false)}>Got it</button>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -777,14 +840,16 @@
       filter: brightness(1.14);
     }
   }
-  /* blur-up placeholder: the 80px thumbnail scaled up and blurred fills the
-     half instantly; the sized cover paints over it when the browser has it */
+  /* blur-up backdrop: the 80px thumbnail scaled up and blurred fills the
+     half instantly and stays behind the cover as ambient color. the cover
+     itself uses contain so the full artwork is always visible — cover
+     cropped square art to a narrow strip on phone screens. */
   .art-bg {
     position: absolute;
     inset: -40px;
     background-size: cover;
     background-position: center;
-    filter: blur(40px) brightness(0.5);
+    filter: blur(50px) brightness(0.6) saturate(1.2);
     z-index: 0;
   }
   .half img {
@@ -792,12 +857,8 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
     z-index: 1;
-    transition: transform 0.4s ease;
-  }
-  .half:hover img {
-    transform: scale(1.02);
   }
   .meta {
     position: absolute;
@@ -858,10 +919,12 @@
     inset: 0;
     border: 3px solid var(--accent);
     animation: winring 0.5s ease forwards;
+    z-index: 3;
+    pointer-events: none;
   }
   @keyframes winglow {
-    0%, 100% { transform: scale(1); }
-    30% { transform: scale(1.05); filter: brightness(1.3); }
+    0%, 100% { filter: brightness(1); }
+    30% { filter: brightness(1.3); }
   }
   @keyframes winring {
     0% { opacity: 0.9; }
@@ -871,18 +934,45 @@
     padding: 8px 16px 12px;
     text-align: center;
   }
-  .hint,
   .error {
     margin: 0;
     font-size: 13px;
   }
-  .keys {
+  .help-btn {
+    color: var(--muted);
+  }
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.72);
     display: flex;
+    align-items: center;
     justify-content: center;
+    z-index: 50;
+    padding: 16px;
+  }
+  .helpcard {
+    width: min(420px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .helpcard h2 {
+    margin: 0;
+    font-size: 18px;
+  }
+  .helpcard p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+  .helpkeys {
+    display: flex;
     flex-wrap: wrap;
-    gap: 4px 14px;
-    margin: 4px 0 0;
+    gap: 6px 16px;
     font-size: 13px;
+    color: var(--muted);
   }
   kbd {
     font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -900,19 +990,6 @@
      and a vertical divide leaves the covers big enough */
   .half:first-child {
     border-right: 2px solid var(--bg);
-  }
-  .hint {
-    line-height: 1.4;
-  }
-  /* the keyboard legend is dead weight on a touch screen */
-  @media (hover: none), (pointer: coarse), (max-width: 640px) {
-    .hint,
-    .keys {
-      display: none;
-    }
-    footer {
-      padding: 0 12px 8px;
-    }
   }
   @media (max-width: 640px) {
     .meta {
