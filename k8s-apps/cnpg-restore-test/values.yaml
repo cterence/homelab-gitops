@@ -135,6 +135,7 @@ app-template:
           groups:
             - name: cnpg-restore-test
               # Range functions: the collector expires pushed series after 180m, but the CronJob runs every 24h.
+              # Aggregate across runs because each CronJob pod creates a distinct series.
               rules:
                 - alert: CNPGRestoreTestFailed
                   expr: cnpg_restore_test_failure > 0
@@ -146,7 +147,7 @@ app-template:
                     description: >-
                       At least one CNPG cluster failed restore verification in the daily test.
                 - alert: CNPGRestoreTestStale
-                  expr: time() - max_over_time(cnpg_restore_test_last_completion_timestamp[31h]) > 108000
+                  expr: time() - max(max_over_time(cnpg_restore_test_last_completion_timestamp[31h])) > 108000
                   for: 10m
                   labels:
                     severity: warning
