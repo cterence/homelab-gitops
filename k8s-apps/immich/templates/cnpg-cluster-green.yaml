@@ -1,0 +1,107 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: immich-cnpg-cluster-green
+  namespace: immich
+spec:
+  affinity:
+    podAntiAffinityType: preferred
+    topologyKey: topology.kubernetes.io/zone
+  backup:
+    target: prefer-standby
+  bootstrap:
+    recovery:
+      database: immich
+      owner: immich
+      source: origin
+  enablePDB: true
+  enableSuperuserAccess: true
+  externalClusters:
+    - name: origin
+      plugin:
+        enabled: true
+        isWALArchiver: false
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: immich-cnpg-cluster-blue-backups
+          serverName: immich-cnpg-cluster-blue
+  failoverDelay: 0
+  imageName: ghcr.io/cloudnative-pg/postgresql:19.0-202612140810-standard-trixie@sha256:9955fe9f9b675c4c4ac3891b96ea58a69dc7e029211c9d6a6cd1b2b68deb57c9
+  imagePullPolicy: IfNotPresent
+  immediateShutdownTimeout: 30
+  instances: 1
+  logLevel: info
+  maxSyncReplicas: 0
+  minSyncReplicas: 0
+  monitoring:
+    customQueriesConfigMap:
+      - key: queries
+        name: cnpg-default-monitoring
+    disableDefaultQueries: false
+    enablePodMonitor: false
+    tls:
+      enabled: false
+  plugins:
+    - enabled: true
+      isWALArchiver: true
+      name: barman-cloud.cloudnative-pg.io
+      parameters:
+        barmanObjectName: immich-cnpg-cluster-green-backups
+  postgresGID: 26
+  postgresUID: 26
+  postgresql:
+    extensions:
+      - image:
+          reference: ghcr.io/pgsty/cnpg/vchord:1.5.0-19@sha256:b153163e0c6d131f946849c9fb18b4e40bd5da375d83585a0bcc45af84c0893f
+        name: vchord
+    parameters:
+      archive_mode: "on"
+      archive_timeout: 5min
+      dynamic_shared_memory_type: posix
+      full_page_writes: "on"
+      log_destination: csvlog
+      log_directory: /controller/log
+      log_filename: postgres
+      log_rotation_age: "0"
+      log_rotation_size: "0"
+      log_truncate_on_rotation: "false"
+      logging_collector: "on"
+      max_parallel_workers: "32"
+      max_replication_slots: "32"
+      max_worker_processes: "32"
+      shared_memory_type: mmap
+      shared_preload_libraries: ""
+      ssl_max_protocol_version: TLSv1.3
+      ssl_min_protocol_version: TLSv1.3
+      wal_keep_size: 512MB
+      wal_level: logical
+      wal_log_hints: "on"
+      wal_receiver_timeout: 5s
+      wal_sender_timeout: 5s
+    shared_preload_libraries:
+      - vchord.so
+    syncReplicaElectionConstraint:
+      enabled: false
+  primaryUpdateMethod: switchover
+  primaryUpdateStrategy: unsupervised
+  probes:
+    liveness:
+      isolationCheck:
+        connectionTimeout: 1000
+        enabled: true
+        requestTimeout: 1000
+  replicationSlots:
+    highAvailability:
+      enabled: true
+      slotPrefix: _cnpg_
+    synchronizeReplicas:
+      enabled: true
+    updateInterval: 30
+  resources: {}
+  smartShutdownTimeout: 180
+  startDelay: 3600
+  stopDelay: 1800
+  storage:
+    resizeInUseVolumes: true
+    size: 8Gi
+  switchoverDelay: 3600

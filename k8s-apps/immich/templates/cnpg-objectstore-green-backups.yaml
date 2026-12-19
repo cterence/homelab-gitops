@@ -1,0 +1,26 @@
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: immich-cnpg-cluster-green-backups
+  namespace: immich
+spec:
+  configuration:
+    data:
+      compression: gzip
+      jobs: 2
+    destinationPath: s3://cnpg-backups/immich-green
+    endpointURL: http://garage.garage:3900
+    s3Credentials:
+      accessKeyId:
+        key: ACCESS_KEY_ID
+        name: cnpg-backup-s3-creds
+      secretAccessKey:
+        key: ACCESS_SECRET_KEY
+        name: cnpg-backup-s3-creds
+    wal:
+      compression: gzip
+      maxParallel: 1
+  instanceSidecarConfiguration:
+    logLevel: info
+    retentionPolicyIntervalSeconds: 1800
+  retentionPolicy: 7d

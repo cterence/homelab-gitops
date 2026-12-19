@@ -92,28 +92,28 @@ immich:
               DB_HOSTNAME:
                 valueFrom:
                   secretKeyRef:
-                    name: immich-cnpg-cluster-blue-app
+                    name: immich-cnpg-cluster-green-app
                     key: host
               DB_USERNAME:
                 valueFrom:
                   secretKeyRef:
-                    name: immich-cnpg-cluster-blue-app
+                    name: immich-cnpg-cluster-green-app
                     key: username
               DB_DATABASE_NAME:
                 valueFrom:
                   secretKeyRef:
-                    name: immich-cnpg-cluster-blue-app
+                    name: immich-cnpg-cluster-green-app
                     key: dbname
               # -- You should provide your own secret outside of this helm-chart and use `postgresql.global.postgresql.auth.existingSecret` to provide credentials to the postgresql instance
               DB_PASSWORD:
                 valueFrom:
                   secretKeyRef:
-                    name: immich-cnpg-cluster-blue-app
+                    name: immich-cnpg-cluster-green-app
                     key: password
             image:
               repository: ghcr.io/immich-app/immich-server
               pullPolicy: IfNotPresent
-              tag: v3.4.3@sha256:28d427a66d98fd2812211fb596639eab213d3450472b458601cf8de8d2e81440
+              tag: v4.0.0@sha256:88829492f94adbfd74200408039fb0be870ebeff1c374976a55a8bfdc7f90ed0
             resources:
               requests:
                 homelab.io/render: 1
@@ -163,6 +163,9 @@ immich:
         enabled: true
         type: emptyDir
         name: "{{ .Release.Name }}-immich-templated-config"
+      cache:
+        enabled: true
+        type: emptyDir
   machine-learning:
     enabled: true
     controllers:
@@ -175,7 +178,7 @@ immich:
             image:
               repository: ghcr.io/immich-app/immich-machine-learning
               pullPolicy: IfNotPresent
-              tag: v3.4.3@sha256:a8a8c972335745250e80b45d4bbaa5f011c3d66f17729f4ecb0ce9147d07525d
+              tag: v4.0.0@sha256:bf48002b2d1a0e0a63fd4c9d9f43e554fc92c3f488bcf11952f3efe33fb5ca87
     persistence:
       cache:
         enabled: true

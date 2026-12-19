@@ -1,0 +1,12 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: immich-cnpg-cluster-green-cluster-podmonitor
+  namespace: immich
+spec:
+  podMetricsEndpoints:
+    - port: metrics
+  selector:
+    matchLabels:
+      cnpg.io/cluster: immich-cnpg-cluster-green
+      cnpg.io/podRole: instance
