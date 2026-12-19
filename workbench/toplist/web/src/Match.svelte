@@ -48,51 +48,27 @@
     pausedNow = el ? el.paused : true
   }
 
-  // prefetched songs held as object URLs: instant play, instant seek
-  const blobCache = new Map()
-  const BLOB_CACHE_MAX = 6
-
-  // the server peeks the next pair when a result is recorded; its blobs
-  // download while the current match plays so the advance is instant
+  // the server peeks the next pair when a result is recorded; its art
+  // downloads while the current match plays so the advance is instant
   let peek = null
+
+  // match-screen art width: half a phone screen needs far less than the
+  // original. the tiny thumbnail doubles as the blur-up placeholder.
+  const ART_W = 600
+
+  function artSrc(song, w) {
+    return `${song.art}?w=${w}`
+  }
+
+
 
   // the browser caches art responses (immutable, 24h); decoding ahead of the
   // swap paints the next cover from the decoded bitmap, not over old pixels
   function warmArt(song) {
     if (song?.art) {
       const img = new Image()
-      img.src = song.art
+      img.src = artSrc(song, ART_W)
       img.decode().catch(() => {}) // decode errors surface on the real img
-    }
-  }
-
-  async function prefetch(song) {
-    if (!song || blobCache.has(song.id)) return
-
-    try {
-      const res = await fetch(`/api/audio/${song.id}?start=0`)
-      if (!res.ok) return
-
-      const blob = await res.blob()
-      if (blob.size < 1024) return
-
-      const url = URL.createObjectURL(blob)
-      blobCache.set(song.id, url)
-
-      const inUse = new Set([peek?.left?.id, peek?.right?.id])
-      for (const deck of decks) {
-        inUse.add(deck.left?.id)
-        inUse.add(deck.right?.id)
-      }
-      for (const [id, u] of blobCache) {
-        if (blobCache.size <= BLOB_CACHE_MAX) break
-        if (!inUse.has(id)) {
-          blobCache.delete(id)
-          URL.revokeObjectURL(u)
-        }
-      }
-    } catch {
-      // prefetch failed; streaming from the proxy still works
     }
   }
 
@@ -110,13 +86,14 @@
     audioCtx?.close().catch(() => {})
   })
 
-  // mid-song start; a cached blob plays instantly, otherwise stream
+  // mid-song start: the server seeks before streaming, so no full-file
+  // download is needed. a random cue in the 25-75% window so repeats never
+  // start the same.
   function withSrc(song) {
     const s = { ...song }
     const dur = s.duration_ms / 1000
-    // random cue in the 25-75% window so repeats never start the same
     s.startSec = dur > 30 ? dur * (0.25 + Math.random() * 0.5) : 0
-    s.src = blobCache.has(s.id) ? blobCache.get(s.id) : `/api/audio/${s.id}?start=${s.startSec.toFixed(1)}`
+    s.src = `/api/audio/${s.id}?start=${s.startSec.toFixed(1)}`
 
     return s
   }
@@ -294,8 +271,6 @@
       }, FADE_MS + 150)
     }
 
-    prefetch(left)
-    prefetch(right)
   }
 
   async function choose(side) {
@@ -323,11 +298,9 @@
       busy = false
       return
     }
-    // warm the peeked pair while the win flourish plays
+    // warm the peeked pair's art while the win flourish plays
     peek = res.next || null
     if (peek) {
-      prefetch(peek.left)
-      prefetch(peek.right)
       warmArt(peek.left)
       warmArt(peek.right)
     }
@@ -369,8 +342,6 @@
         // the restored match plays a random side, like any other handoff
         pausedNow = false
         playSide(Math.random() < 0.5 ? 'left' : 'right')
-        prefetch(left)
-        prefetch(right)
       } else {
         await loadMatch()
       }
@@ -483,10 +454,11 @@
         aria-label={left ? `Play ${left.title}` : 'Play left song'}
       >
         {#if left}
-          <!-- keyed: a reused img keeps painting the previous cover until the
-               new src decodes, ghosting the old pair under the new one -->
+          <!-- blur-up: the tiny thumbnail paints instantly as a blurred
+               backdrop, the sized cover fades in over it when decoded -->
+          <div class="art-bg" style={`background-image: url(${artSrc(left, 80)})`}></div>
           {#key left.id}
-            <img src={left.art} alt={left.album} />
+            <img src={artSrc(left, ART_W)} alt={left.album} />
           {/key}
           <div class="meta">
             <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
@@ -505,8 +477,9 @@
         aria-label={right ? `Play ${right.title}` : 'Play right song'}
       >
         {#if right}
+          <div class="art-bg" style={`background-image: url(${artSrc(right, 80)})`}></div>
           {#key right.id}
-            <img src={right.art} alt={right.album} />
+            <img src={artSrc(right, ART_W)} alt={right.album} />
           {/key}
           <div class="meta">
             <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
@@ -754,12 +727,23 @@
       filter: brightness(1.14);
     }
   }
+  /* blur-up placeholder: the 80px thumbnail scaled up and blurred fills the
+     half instantly; the sized cover paints over it when the browser has it */
+  .art-bg {
+    position: absolute;
+    inset: -40px;
+    background-size: cover;
+    background-position: center;
+    filter: blur(40px) brightness(0.5);
+    z-index: 0;
+  }
   .half img {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     object-fit: cover;
+    z-index: 1;
     transition: transform 0.4s ease;
   }
   .half:hover img {
@@ -775,6 +759,7 @@
     padding: 48px 20px 20px;
     background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
     text-align: left;
+    z-index: 2;
   }
   .names {
     display: flex;
@@ -803,6 +788,7 @@
     height: 16px;
     opacity: 0.4;
     transition: opacity 0.3s ease;
+    z-index: 2;
   }
   .string.wave {
     opacity: 1;
