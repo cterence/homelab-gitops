@@ -12,7 +12,6 @@
   let right = null
   let playing = null // 'left' | 'right'
   let busy = false
-  let swapping = false
   let err = ''
   let matches = list.matches || 0
   let streak = list.stable_streak || 0
@@ -254,16 +253,13 @@
         })
     }
 
-    // visual swap only: a failed audio stream must not block the pair from
-    // showing. the crossfade ramps volumes from whatever state they are in.
-    swapping = true
-    await sleep(FADE_MS)
+    // instant swap: covers change in the same frame as the audio handoff.
+    // a fade here shows the previous covers while the new audio plays.
     left = decks[next].left
     right = decks[next].right
     activeDeck = next
     playing = Math.random() < 0.5 ? 'left' : 'right'
     pausedNow = false
-    swapping = false
     crossfade(next, playing)
 
     if (oldDeck !== next) {
@@ -336,12 +332,9 @@
         await tick()
         els[next][0].volume = 0
         els[next][1].volume = 0
-        swapping = true
-        await sleep(FADE_MS)
         activeDeck = next
         left = decks[next].left
         right = decks[next].right
-        swapping = false
         // the restored match plays a random side, like any other handoff
         pausedNow = false
         playSide(Math.random() < 0.5 ? 'left' : 'right')
@@ -351,7 +344,6 @@
     } catch (e) {
       err = e.message
     }
-    swapping = false
     busy = false
   }
 
@@ -442,7 +434,7 @@
     </div>
   {/if}
 
-  <main class:swapping>
+  <main>
     {#if !left}
       <div class="loading" role="status" aria-label="Loading first match">
         <span class="spinner"></span>
@@ -633,10 +625,6 @@
     flex: 1;
     display: flex;
     min-height: 0;
-    transition: opacity 0.28s ease;
-  }
-  main.swapping {
-    opacity: 0;
   }
   .loading {
     flex: 1;
