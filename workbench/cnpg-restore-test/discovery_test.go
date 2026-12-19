@@ -75,6 +75,14 @@ func TestDiscoverClustersBackupOwnership(t *testing.T) {
 	blueBackup := newBackupObj("immich", "immich-backup-blue", "immich-cnpg-cluster-blue", "completed")
 	bluePending := newBackupObj("immich", "immich-backup-pending", "immich-cnpg-cluster-blue", "running")
 	greenBackup := newBackupObj("immich", "immich-backup-green", "immich-cnpg-cluster-green", "completed")
+	hibernated := newClusterObj("immich", "immich-cnpg-cluster-hibernated", "immich-object-store", "immich", "5Gi", 17)
+	hibernated.SetAnnotations(map[string]string{"cnpg.io/hibernation": "on"})
+
+	hibernatedBackup := newBackupObj("immich", "immich-backup-hibernated", "immich-cnpg-cluster-hibernated", "completed")
+	hibernationOff := newClusterObj("immich", "immich-cnpg-cluster-off", "immich-object-store", "immich", "5Gi", 17)
+	hibernationOff.SetAnnotations(map[string]string{"cnpg.io/hibernation": "off"})
+
+	hibernationOffBackup := newBackupObj("immich", "immich-backup-off", "immich-cnpg-cluster-off", "completed")
 
 	tests := []struct {
 		name    string
@@ -95,6 +103,16 @@ func TestDiscoverClustersBackupOwnership(t *testing.T) {
 			name:    "own non-completed backup does not count",
 			objects: []runtime.Object{store, blue, bluePending},
 			want:    nil,
+		},
+		{
+			name:    "hibernated cluster is skipped despite completed backup",
+			objects: []runtime.Object{store, green, hibernated, greenBackup, hibernatedBackup},
+			want:    []string{"immich-cnpg-cluster-green"},
+		},
+		{
+			name:    "hibernation off is not skipped",
+			objects: []runtime.Object{store, green, hibernationOff, greenBackup, hibernationOffBackup},
+			want:    []string{"immich-cnpg-cluster-green", "immich-cnpg-cluster-off"},
 		},
 	}
 
