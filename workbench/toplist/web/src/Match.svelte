@@ -63,12 +63,15 @@
 
 
   // the browser caches art responses (immutable, 24h); decoding ahead of the
-  // swap paints the next cover from the decoded bitmap, not over old pixels
+  // swap paints the next cover from the decoded bitmap, not over old pixels.
+  // both sizes are warmed: the thumbnail feeds the blur-up backdrop.
   function warmArt(song) {
     if (song?.art) {
-      const img = new Image()
-      img.src = artSrc(song, ART_W)
-      img.decode().catch(() => {}) // decode errors surface on the real img
+      for (const w of [80, ART_W]) {
+        const img = new Image()
+        img.src = artSrc(song, w)
+        img.decode().catch(() => {})
+      }
     }
   }
 
@@ -454,10 +457,10 @@
         aria-label={left ? `Play ${left.title}` : 'Play left song'}
       >
         {#if left}
-          <!-- blur-up: the tiny thumbnail paints instantly as a blurred
-               backdrop, the sized cover fades in over it when decoded -->
-          <div class="art-bg" style={`background-image: url(${artSrc(left, 80)})`}></div>
+          <!-- both keyed together: an unkeyed backdrop keeps painting the
+               previous cover until the new thumbnail downloads -->
           {#key left.id}
+            <div class="art-bg" style={`background-image: url(${artSrc(left, 80)})`}></div>
             <img src={artSrc(left, ART_W)} alt={left.album} />
           {/key}
           <div class="meta">
@@ -477,8 +480,8 @@
         aria-label={right ? `Play ${right.title}` : 'Play right song'}
       >
         {#if right}
-          <div class="art-bg" style={`background-image: url(${artSrc(right, 80)})`}></div>
           {#key right.id}
+            <div class="art-bg" style={`background-image: url(${artSrc(right, 80)})`}></div>
             <img src={artSrc(right, ART_W)} alt={right.album} />
           {/key}
           <div class="meta">
@@ -708,6 +711,7 @@
     flex: 1;
     position: relative;
     overflow: hidden;
+    background: var(--panel);
     transition:
       opacity 0.6s ease,
       filter 0.6s ease;
