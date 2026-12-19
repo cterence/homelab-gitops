@@ -46,7 +46,6 @@ immich:
         autoRegister: true
         buttonText: Login with Pocket ID
         clientId: aee1fd9a-e4a5-434c-936a-7ebdfb362e51
-        clientSecret: $POCKET_ID_CLIENT_SECRET
         defaultStorageQuota: null
         enabled: true
         issuerUrl: https://auth.terence.cloud
@@ -82,7 +81,7 @@ immich:
     enabled: true
     IMMICH_MACHINE_LEARNING_URL: '{{ printf "http://%s-machine-learning:3003" .Release.Name }}'
     IMMICH_LOG_LEVEL: log
-    IMMICH_CONFIG_FILE: /templated-config/immich-config.yaml
+    IMMICH_CONFIG_FILE: /config/immich-config.yaml
     controllers:
       main:
         strategy: Recreate
@@ -110,6 +109,11 @@ immich:
                   secretKeyRef:
                     name: immich-cnpg-cluster-green-app
                     key: password
+              IMMICH_CONFIG_OAUTH_CLIENT_SECRET:
+                valueFrom:
+                  secretKeyRef:
+                    name: immich-pocket-id-client-secret
+                    key: client-secret
             image:
               repository: ghcr.io/immich-app/immich-server
               pullPolicy: IfNotPresent
@@ -119,27 +123,6 @@ immich:
                 homelab.io/render: 1
               limits:
                 homelab.io/render: 1
-        initContainers:
-          envsubst:
-            image:
-              repository: bhgedigital/envsubst
-              tag: latest@sha256:36a92e9344ef965e9318c8d2f70dd35cad654a4615b889c6a4dd483ca1ddec7c
-            command: ["/bin/sh", "-c"]
-            args:
-              - |
-                envsubst < /config/immich-config.yaml > /templated-config/immich-config.yaml
-            env:
-              POCKET_ID_CLIENT_SECRET:
-                valueFrom:
-                  secretKeyRef:
-                    name: immich-pocket-id-client-secret
-                    key: client-secret
-            volumeMounts:
-              - name: config
-                mountPath: /config
-              - name: templated-config
-                mountPath: /templated-config
-
     ingress:
       main:
         enabled: true
@@ -159,10 +142,6 @@ immich:
             hosts:
               - immich.terence.cloud
     persistence:
-      templated-config:
-        enabled: true
-        type: emptyDir
-        name: "{{ .Release.Name }}-immich-templated-config"
       cache:
         enabled: true
         type: emptyDir
