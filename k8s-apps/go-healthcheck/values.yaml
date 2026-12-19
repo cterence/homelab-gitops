@@ -5,7 +5,7 @@ urls:
   - https://bw.terence.cloud/alive
   - https://cd.terence.cloud/
   - https://docs.terence.cloud
-  - https://git.terence.cloud/api/healthz
+  - https://git.snow-delta.ts.net/api/healthz
   - https://grafana.terence.cloud/api/health
   - https://ha.terence.cloud
   - https://holyarrs.snow-delta.ts.net/ping

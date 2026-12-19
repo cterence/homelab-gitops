@@ -80,7 +80,7 @@ namespaces:
     allow: [monitoring, niks3, tailscale-operator, velero]
   - name: gitea
     defaultDeny: true
-    allow: [traefik, go-healthcheck, cnpg-system, monitoring]
+    allow: [tailscale-operator, go-healthcheck, cnpg-system, monitoring]
     allowFromPorts: [{ from: kube-system, port: 8000, protocol: TCP }]
   - name: go-healthcheck
     defaultDeny: true
