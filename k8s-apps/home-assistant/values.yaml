@@ -49,20 +49,6 @@ home-assistant:
       targetSelector:
         main:
           init: {}
-    database-secret:
-      enabled: true
-      type: secret
-      objectName: cnpg-cluster-app
-      mountPath: "/config/database-secret"
-      defaultMode: "0400"
-      readOnly: true
-      optional: true
-      items:
-        - key: uri
-          path: uri
-      targetSelector:
-        main:
-          init: {}
   configmap:
     init:
       enabled: true
@@ -206,94 +192,6 @@ home-assistant:
     requests:
       cpu: 100m
       memory: 250Mi
-
-cnpg-cluster:
-  type: postgresql
-  mode: standalone
-  version:
-    postgresql: "19"
-  cluster:
-    annotations:
-      cnpg.io/hibernation: "on"
-    instances: 1
-    imageCatalogRef:
-      kind: ClusterImageCatalog
-      name: postgresql
-    storage:
-      size: 10Gi
-    resources: {}
-    primaryUpdateMethod: switchover
-    primaryUpdateStrategy: unsupervised
-    logLevel: "info"
-    monitoring:
-      enabled: true
-      podMonitor:
-        enabled: true
-      prometheusRule:
-        excludeRules:
-          - CNPGClusterLogicalReplicationErrorsCritical
-          - CNPGClusterLogicalReplicationErrors
-          - CNPGClusterLogicalReplicationStoppedCritical
-          - CNPGClusterLogicalReplicationStopped
-          - CNPGClusterHACritical
-          - CNPGClusterHAWarning
-          - CNPGClusterOffline
-    postgresql: {}
-    initdb:
-      database: home-assistant
-  backups:
-    enabled: true
-    method: plugin
-    pluginConfiguration:
-      name: barman-cloud.cloudnative-pg.io
-    endpointURL: http://garage.garage:3900
-    destinationPath: s3://cnpg-backups/home-assistant
-    provider: s3
-    s3:
-      region: us-east-1
-      bucket: cnpg-backups
-      path: /home-assistant
-    secret:
-      create: false
-      name: cnpg-backup-s3-creds
-    wal:
-      compression: gzip
-      encryption: ""
-      maxParallel: 1
-    data:
-      compression: gzip
-      encryption: ""
-      jobs: 2
-    scheduledBackups:
-      - name: daily-backup
-        schedule: "0 0 1 * * *"
-        backupOwnerReference: self
-        method: plugin
-        pluginConfiguration:
-          name: barman-cloud.cloudnative-pg.io
-    retentionPolicy: "7d"
-  recovery:
-    method: import
-    import:
-      type: microservice
-      databases: ["home-assistant"]
-      schemaOnly: false
-      source:
-        host: home-assistant-cnpg-cluster-pg17-rw
-        username: home-assistant
-        database: home-assistant
-        passwordSecret:
-          name: home-assistant-cnpg-cluster-pg17-app
-          key: password
-        sslKeySecret:
-          name: home-assistant-cnpg-cluster-pg17-replication
-          key: tls.key
-        sslCertSecret:
-          name: home-assistant-cnpg-cluster-pg17-replication
-          key: tls.crt
-        sslRootCertSecret:
-          name: home-assistant-cnpg-cluster-pg17-ca
-          key: ca.crt
 
 dump:
   enabled: true

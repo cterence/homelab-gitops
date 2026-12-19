@@ -7,7 +7,3 @@ dependencies:
   - name: vaultwarden
     repository: https://guerzon.github.io/vaultwarden
     version: 0.46.4
-  - name: cluster
-    alias: cnpg-cluster
-    repository: https://cloudnative-pg.github.io/charts
-    version: 0.9.0
