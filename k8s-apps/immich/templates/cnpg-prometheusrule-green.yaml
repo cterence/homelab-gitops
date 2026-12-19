@@ -1,0 +1,235 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: immich-cnpg-cluster-green-alert-rules
+  namespace: immich
+spec:
+  groups:
+    - name: cloudnative-pg/immich-cnpg-cluster-green
+      rules:
+        - alert: CNPGClusterHighConnectionsCritical
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" instance {{"{{ $labels.pod }}"}} is using {{"{{ $value }}"}}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsCritical.md
+            summary: CNPG Instance maximum number of connections critical!
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="immich", pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="immich", pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) * 100 > 95
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: critical
+        - alert: CNPGClusterHighConnectionsWarning
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" instance {{"{{ $labels.pod }}"}} is using {{"{{ $value }}"}}% of
+              the maximum number of connections.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighConnectionsWarning.md
+            summary: CNPG Instance is approaching the maximum number of connections.
+          expr: |
+            sum by (pod) (cnpg_backends_total{namespace="immich", pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) / max by (pod) (cnpg_pg_settings_setting{name="max_connections", namespace="immich", pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) * 100 > 80
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning
+        - alert: CNPGClusterHighReplicationLag
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" is experiencing a high replication lag of
+              {{"{{ $value }}"}}s.
+
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterHighReplicationLag.md
+            summary: CNPG Cluster high replication lag
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="immich",pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning
+        - alert: CNPGInstanceMetricsAbsent
+          annotations:
+            description: |-
+              CloudNativePG instance "immich/{{"{{ $labels.pod }}"}}" has had an unreachable metrics endpoint for 10 minutes, so its metrics exporter is hung.
+
+              The lag, HA and replication alerts all read from this exporter and will not fire while it is down. A hung exporter has previously coincided with a frozen standby, so physical replication may be stuck and unmonitored. Check the instance directly.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGInstanceMetricsAbsent.md
+            summary: CNPG instance metrics exporter is hung
+          expr: |
+            up{namespace="immich",pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"} == 0
+          for: 10m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: critical
+        - alert: CNPGClusterInstancesOnSameNode
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" has {{"{{ $value }}"}}
+              instances on the same node {{"{{ $labels.node }}"}}.
+
+              A failure or scheduled downtime of a single node will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterInstancesOnSameNode.md
+            summary: CNPG Cluster instances are located on the same node.
+          expr: |
+            count by (node) (kube_pod_info{namespace="immich", pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning
+        - alert: CNPGClusterLogicalReplicationLaggingCritical
+          annotations:
+            description: |-
+              CloudNativePG Cluster's "immich/immich-cnpg-cluster-green" "{{"{{ .subname }}"}}" subscription is experiencing critical replication lag!
+              Current lag: {{"{{ $value }}"}}s
+
+              CRITICAL: The subscriber is significantly behind the publisher. Immediate action required. This could lead to significant data inconsistency, disk space exhaustion on publisher, or extended recovery time.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+            summary: CNPG Cluster critical logical replication lag
+          expr: |
+            (
+              # Receipt lag - not receiving WAL data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # Apply lag - not applying received data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 300
+            ) or (
+              # LSN distance - large amount of pending data
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 4
+            )
+          for: 2m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: critical
+        - alert: CNPGClusterLogicalReplicationLagging
+          annotations:
+            description: |-
+              CloudNativePG Cluster's "immich/immich-cnpg-cluster-green" "{{"{{ .subname }}"}}" subscription is experiencing replication lag.
+              Current lag: {{"{{ $value }}"}}s
+
+              This alert indicates the subscriber is falling behind the publisher. The lag could be receipt lag (not receiving WAL data fast enough due to network issues), apply lag (receiving data but not applying it fast enough due to resource contention), or LSN distance (large amount of pending data to be applied).
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLogicalReplicationLagging.md
+            summary: CNPG Cluster logical replication lagging
+          expr: |
+            (
+              # Receipt lag - time since last message received
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_receipt_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # Apply lag - time delay in applying changes
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_apply_lag_seconds), "cluster", "$1", "job", ".+/(.+)") > 60
+            ) or (
+              # LSN distance - bytes pending to be applied
+              label_replace(max by (namespace, job, subname) (cnpg_pg_stat_subscription_buffered_lag_bytes), "cluster", "$1", "job", ".+/(.+)") / 1024^3 > 1
+            )
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning
+        - alert: CNPGClusterLowDiskSpaceCritical
+          annotations:
+            description: CloudNativePG Cluster "immich/immich-cnpg-cluster-green" is running extremely low on disk space. Check attached PVCs!
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceCritical.md
+            summary: CNPG Instance is running out of disk space!
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"})) * 100 > 90 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-wal"})) * 100 > 90 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}
+            ) * 100 > 90
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: critical
+        - alert: CNPGClusterLowDiskSpaceWarning
+          annotations:
+            description: CloudNativePG Cluster "immich/immich-cnpg-cluster-green" is running low on disk space. Check attached PVCs.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterLowDiskSpaceWarning.md
+            summary: CNPG Instance is running out of disk space.
+          expr: |
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"} / kubelet_volume_stats_capacity_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"})) * 100 > 70 OR
+            max(max by(persistentvolumeclaim) (1 - kubelet_volume_stats_available_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-wal"} / kubelet_volume_stats_capacity_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-wal"})) * 100 > 70 OR
+            max(sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-tbs.*"})
+                /
+                sum by (namespace,persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="immich", persistentvolumeclaim=~"immich-cnpg-cluster-green-([1-9][0-9]*)$-tbs.*"})
+                *
+                on(namespace, persistentvolumeclaim) group_left(volume)
+                kube_pod_spec_volumes_persistentvolumeclaims_info{pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}
+            ) * 100 > 70
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning
+        - alert: CNPGClusterOffline
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" has no ready instances.
+
+              Having an offline cluster means your applications will not be able to access the database, leading to
+              potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md
+            summary: CNPG Cluster has no running instances!
+          expr: |
+            (count(cnpg_collector_up{namespace="immich",pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) OR on() vector(0)) == 0
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: critical
+        - alert: CNPGClusterPhysicalReplicationLagCritical
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" is experiencing a very high physical replication lag of {{"{{ $value }}"}}ms.
+
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+            summary: CNPG Cluster very high physical replication lag
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="immich",pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) > 15
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: critical
+        - alert: CNPGClusterPhysicalReplicationLagWarning
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" is experiencing a high physical replication lag of {{"{{ $value }}"}}ms.
+
+              High replication lag indicates network issues, busy instances, slow queries or suboptimal configuration.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterPhysicalReplicationLag.md
+            summary: CNPG Cluster high physical replication lag
+          expr: |
+            max(cnpg_pg_replication_lag{namespace="immich",pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"}) > 1
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning
+        - alert: CNPGClusterZoneSpreadWarning
+          annotations:
+            description: |-
+              CloudNativePG Cluster "immich/immich-cnpg-cluster-green" has instances in the same availability zone.
+
+              A disaster in one availability zone will lead to a potential service disruption and/or data loss.
+            runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterZoneSpreadWarning.md
+            summary: CNPG Cluster instances in the same zone.
+          expr: |
+            1 > count(count by (label_topology_kubernetes_io_zone) (kube_pod_info{namespace="immich", pod=~"immich-cnpg-cluster-green-([1-9][0-9]*)$"} * on(node,instance) group_left(label_topology_kubernetes_io_zone) kube_node_labels)) < 3
+          for: 5m
+          labels:
+            cnpg_cluster: immich-cnpg-cluster-green
+            namespace: immich
+            severity: warning

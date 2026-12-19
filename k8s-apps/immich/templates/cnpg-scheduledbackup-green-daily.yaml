@@ -1,0 +1,14 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: immich-cnpg-cluster-green-daily-backup
+  namespace: immich
+spec:
+  backupOwnerReference: self
+  cluster:
+    name: immich-cnpg-cluster-green
+  immediate: true
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  schedule: 0 0 1 * * *
