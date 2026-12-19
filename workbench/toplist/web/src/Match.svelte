@@ -3,6 +3,7 @@
   import { Equal, Pause, Play, SkipForward, Trophy, Undo2, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { needsSeek } from './playback.js'
+  import { mark } from './debug.js'
 
   const dispatch = createEventDispatcher()
 
@@ -69,8 +70,11 @@
     if (song?.art) {
       for (const w of [80, ART_W]) {
         const img = new Image()
+        const start = performance.now()
         img.src = artSrc(song, w)
-        img.decode().catch(() => {})
+        img.decode()
+          .then(() => mark('art:warmed', { id: song.id, w, ms: Math.round(performance.now() - start) }))
+          .catch(() => {})
       }
     }
   }
@@ -119,7 +123,7 @@
     playing = null
   }
 
-  const FADE_MS = 280
+  const FADE_MS = 200
   let fadeRaf = 0
 
   // ramp every element's volume toward the selected deck side (null = silence)
@@ -148,8 +152,14 @@
     const el = els[activeDeck][idx]
     const other = els[activeDeck][otherIdx]
 
-    // only stream the selected side; the other starts downloading on tap.
-    // playing both doubles bandwidth for audio the user cannot hear.
+    // lazy src: the non-playing side has no src until first tap, so it
+    // costs zero bandwidth while the other side plays.
+    if (!el.getAttribute('src')) {
+      el.src = decks[activeDeck][side].src
+      el.preload = 'auto'
+      el.load()
+    }
+
     el.play()
       .then(() => { audioBlocked = false })
       .catch((why) => {
@@ -247,12 +257,14 @@
   }
 
   async function presentPair(m) {
+    mark('pair:start')
     const next = left === null ? activeDeck : 1 - activeDeck
     const oldDeck = activeDeck
 
     // build the pair on the idle deck: blob copy when cached, stream otherwise
     decks[next] = { left: withSrc(m.left), right: withSrc(m.right) }
     await tick() // flush the new srcs into the idle deck's elements
+    mark('pair:tick-done')
 
     const elL = els[next][0]
     const elR = els[next][1]
@@ -260,35 +272,45 @@
     elR.volume = 0
     ensureAudioGraph()
 
+    // Determine the playing side NOW so only that side gets a src and
+    // starts buffering during the fade. the other side gets its src on
+    // first tap — setting both srcs made both download simultaneously.
+    const firstSide = Math.random() < 0.5 ? 'left' : 'right'
+    const firstIdx = firstSide === 'left' ? 0 : 1
+    const firstEl = firstIdx === 0 ? elL : elR
+    firstEl.src = decks[next][firstSide].src
+    firstEl.preload = 'auto'
+    firstEl.load()
+    mark('pair:src-set')
+
     // fade out the old pair first, swap covers while invisible, then start
     // the new audio as the new covers fade in. starting audio before the
     // swap is what showed stale covers over new sound.
+    mark('pair:fade-out-start')
     swapping = true
     await sleep(FADE_MS)
+    mark('pair:swap')
     left = decks[next].left
     right = decks[next].right
     activeDeck = next
-    playing = Math.random() < 0.5 ? 'left' : 'right'
+    playing = firstSide
 
-    // only stream the audible side — playing both doubles bandwidth for
-    // audio the user cannot hear. the other side starts on first tap.
-    const el = playing === 'left' ? elL : elR
-    el.play()
-      .then(() => { audioBlocked = false })
+    firstEl.play()
+      .then(() => { audioBlocked = false; mark('pair:audio-playing') })
       .catch((why) => {
         if (why?.name === 'NotAllowedError') audioBlocked = true
         console.warn('play blocked:', why.name)
       })
     pausedNow = false
     swapping = false
+    mark('pair:fade-in-start')
     crossfade(next, playing)
 
+    // clear the old deck's srcs so the browser stops any in-flight download
     if (oldDeck !== next) {
-      setTimeout(() => {
-        if (activeDeck === next) {
-          for (const el of els[oldDeck]) el?.pause()
-        }
-      }, FADE_MS + 150)
+      for (const el of els[oldDeck]) {
+        if (el) { el.pause(); el.removeAttribute('src'); el.load() }
+      }
     }
 
   }
@@ -296,6 +318,7 @@
   async function choose(side) {
     if (busy || !left || !right) return
     busy = true
+    mark('choose:start', { side })
     const winner = side === 'tie' ? 0 : side === 'left' ? left.id : right.id
     let res
     try {
@@ -303,6 +326,7 @@
         method: 'POST',
         body: { left: left.id, right: right.id, winner },
       })
+      mark('choose:post-done')
     } catch (e) {
       err = e.message
       busy = false
@@ -321,11 +345,14 @@
     // warm the peeked pair's art while the win flourish plays
     peek = res.next || null
     if (peek) {
+      mark('choose:warmart-start')
       warmArt(peek.left)
       warmArt(peek.right)
     }
     winningSide = side
+    mark('choose:win-start')
     await Promise.all([loadMatch([left.id, right.id]), sleep(side === 'tie' ? 400 : 500)])
+    mark('choose:done')
     winningSide = null
     busy = false
   }
@@ -478,7 +505,7 @@
                previous cover until the new thumbnail downloads -->
           {#key left.id}
             <div class="art-bg" style={`background-image: url(${artSrc(left, 80)})`}></div>
-            <img src={artSrc(left, ART_W)} alt={left.album} />
+            <img src={artSrc(left, ART_W)} alt={left.album} on:load={() => mark('cover:loaded', { side: 'left', id: left.id })} />
           {/key}
           <div class="meta">
             <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
@@ -499,7 +526,7 @@
         {#if right}
           {#key right.id}
             <div class="art-bg" style={`background-image: url(${artSrc(right, 80)})`}></div>
-            <img src={artSrc(right, ART_W)} alt={right.album} />
+            <img src={artSrc(right, ART_W)} alt={right.album} on:load={() => mark('cover:loaded', { side: 'right', id: right.id })} />
           {/key}
           <div class="meta">
             <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
@@ -529,7 +556,6 @@
   {#each [0, 1] as d}
     <audio
       bind:this={els[d][0]}
-      src={decks[d].left?.src}
       preload="none"
       on:loadedmetadata={(e) => seekToStart(e, decks[d].left)}
       on:canplay={(e) => seekToStart(e, decks[d].left)}
@@ -539,7 +565,6 @@
     ></audio>
     <audio
       bind:this={els[d][1]}
-      src={decks[d].right?.src}
       preload="none"
       on:loadedmetadata={(e) => seekToStart(e, decks[d].right)}
       on:canplay={(e) => seekToStart(e, decks[d].right)}
@@ -650,10 +675,13 @@
     flex: 1;
     display: flex;
     min-height: 0;
-    transition: opacity 0.28s ease;
+    /* fast fade in: the new pair should snap into place */
+    transition: opacity 0.08s ease;
   }
   main.swapping {
     opacity: 0;
+    /* slower fade out: a gentle exit for the previous pair */
+    transition: opacity 0.2s ease;
   }
   .loading {
     flex: 1;

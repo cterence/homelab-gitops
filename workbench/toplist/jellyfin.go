@@ -336,7 +336,9 @@ func (j *jfClient) audioURL(id string, startSecs float64) string {
 }
 
 func (j *jfClient) imageURL(id, tag string, width int) string {
-	q := url.Values{"quality": {"90"}}
+	// format=jpg: PNG sources can be megabytes at 600px; JPEG at q75 is
+	// typically 10x smaller. album covers rarely need transparency.
+	q := url.Values{"quality": {"75"}, "format": {"jpg"}}
 	if tag != "" {
 		q.Set("tag", tag)
 	}
