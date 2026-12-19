@@ -69,6 +69,12 @@ Ingress or an exposed Service, `monitoring` when Prometheus scrapes it,
 `go-healthcheck` when that app probes it. Kubelet probes need nothing — the chart
 always allows `nodeCIDR`.
 
+When `go-healthcheck` probes a Tailscale Ingress by its `*.ts.net` hostname, add
+`tailscale.com/experimental-forward-cluster-traffic-via-ingress: "true"` to the
+target app's Ingress annotations. The DNSConfig resolves the hostname, and the
+annotation lets the proxy accept cluster traffic through its pod IP. Do not put
+this annotation on the `go-healthcheck` app's own Traefik Ingress.
+
 Tool/API documentation for workbench apps lives in each app's `README.md` — update it whenever an app's interface (tool arguments, endpoints, env vars) changes.
 
 ### App data (SQLite and backups)
