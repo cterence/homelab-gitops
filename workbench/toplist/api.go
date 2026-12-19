@@ -1342,7 +1342,7 @@ func (s *server) handleAudio(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start, _ := strconv.ParseFloat(r.URL.Query().Get("start"), 64)
-	passthrough(w, r, jf.audioURL(g.JfID, start), jf.token)
+	passthroughAudio(w, r, jf.audioURL(g.JfID, start), jf.token)
 }
 
 func (s *server) handleArt(w http.ResponseWriter, r *http.Request) {
@@ -1461,6 +1461,92 @@ func passthrough(w http.ResponseWriter, r *http.Request, u, token string) {
 
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		slog.Error("copying media", "err", err)
+	}
+}
+
+// audioBurstBytes is the initial amount sent at full speed so the browser
+// can start playback quickly, then the stream settles to audioRateBytesPerSec.
+const audioBurstBytes = 48 * 1024
+
+// audioRateBytesPerSec throttles the proxy to ~2x the 192kbps opus stream
+// (24KB/s). without this the browser buffer-fills the entire remaining song
+// at network speed — megabytes per match for audio the user never hears.
+const audioRateBytesPerSec = 48 * 1024
+
+// passthroughAudio streams audio like passthrough but rate-limited: a small
+// initial burst for fast start, then a steady rate that lets the browser
+// stay ahead of playback without downloading the whole file.
+func passthroughAudio(w http.ResponseWriter, r *http.Request, u, token string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "building upstream request")
+
+		return
+	}
+
+	req.Header.Set("Authorization", `MediaBrowser Token="`+token+`"`)
+
+	if rg := r.Header.Get("Range"); rg != "" {
+		req.Header.Set("Range", rg)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "reaching upstream")
+
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	for _, h := range []string{"Content-Type", "Content-Length", "Accept-Ranges", "Content-Range"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+
+	w.WriteHeader(resp.StatusCode)
+
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 4096)
+	start := time.Now()
+
+	var written int64
+
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+
+			written += int64(n)
+
+			if flusher != nil {
+				flusher.Flush()
+			}
+
+			// After the burst, sleep to maintain the target rate.
+			if written > audioBurstBytes {
+				expectedSecs := float64(written-audioBurstBytes) / float64(audioRateBytesPerSec)
+
+				expected := time.Duration(expectedSecs * float64(time.Second))
+				if d := expected - time.Since(start); d > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(d):
+					}
+				}
+			}
+		}
+
+		if err != nil {
+			slog.Debug("audio stream ended", "written", written, "err", err)
+			return
+		}
 	}
 }
 

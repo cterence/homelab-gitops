@@ -1,8 +1,9 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { Equal, Pause, Play, SkipForward, Undo2, X } from '@lucide/svelte'
+  import { Equal, Pause, Play, SkipForward, Trophy, Undo2, X } from '@lucide/svelte'
   import { api } from './api.js'
   import { needsSeek } from './playback.js'
+  import { mark } from './debug.js'
 
   const dispatch = createEventDispatcher()
 
@@ -22,6 +23,7 @@
   let pausing = false
   let winningSide = null
   let audioBlocked = false
+  let celebrating = false
 
   // two decks of audio elements: the active one plays the current pair,
   // the idle one loads the next pair silently so the audible handoff is a
@@ -47,51 +49,33 @@
     pausedNow = el ? el.paused : true
   }
 
-  // prefetched songs held as object URLs: instant play, instant seek
-  const blobCache = new Map()
-  const BLOB_CACHE_MAX = 6
-
-  // the server peeks the next pair when a result is recorded; its blobs
-  // download while the current match plays so the advance is instant
+  // the server peeks the next pair when a result is recorded; its art
+  // downloads while the current match plays so the advance is instant
   let peek = null
 
-  // the browser caches art responses (immutable, 24h); decoding ahead of the
-  // swap paints the next cover from the decoded bitmap, not over old pixels
-  function warmArt(song) {
-    if (song?.art) {
-      const img = new Image()
-      img.src = song.art
-      img.decode().catch(() => {}) // decode errors surface on the real img
-    }
+  // match-screen art width: half a phone screen needs far less than the
+  // original. the tiny thumbnail doubles as the blur-up placeholder.
+  const ART_W = 600
+
+  function artSrc(song, w) {
+    return `${song.art}?w=${w}`
   }
 
-  async function prefetch(song) {
-    if (!song || blobCache.has(song.id)) return
 
-    try {
-      const res = await fetch(`/api/audio/${song.id}?start=0`)
-      if (!res.ok) return
 
-      const blob = await res.blob()
-      if (blob.size < 1024) return
-
-      const url = URL.createObjectURL(blob)
-      blobCache.set(song.id, url)
-
-      const inUse = new Set([peek?.left?.id, peek?.right?.id])
-      for (const deck of decks) {
-        inUse.add(deck.left?.id)
-        inUse.add(deck.right?.id)
+  // the browser caches art responses (immutable, 24h); decoding ahead of the
+  // swap paints the next cover from the decoded bitmap, not over old pixels.
+  // both sizes are warmed: the thumbnail feeds the blur-up backdrop.
+  function warmArt(song) {
+    if (song?.art) {
+      for (const w of [80, ART_W]) {
+        const img = new Image()
+        const start = performance.now()
+        img.src = artSrc(song, w)
+        img.decode()
+          .then(() => mark('art:warmed', { id: song.id, w, ms: Math.round(performance.now() - start) }))
+          .catch(() => {})
       }
-      for (const [id, u] of blobCache) {
-        if (blobCache.size <= BLOB_CACHE_MAX) break
-        if (!inUse.has(id)) {
-          blobCache.delete(id)
-          URL.revokeObjectURL(u)
-        }
-      }
-    } catch {
-      // prefetch failed; streaming from the proxy still works
     }
   }
 
@@ -109,13 +93,14 @@
     audioCtx?.close().catch(() => {})
   })
 
-  // mid-song start; a cached blob plays instantly, otherwise stream
+  // mid-song start: the server seeks before streaming, so no full-file
+  // download is needed. a random cue in the 25-75% window so repeats never
+  // start the same.
   function withSrc(song) {
     const s = { ...song }
     const dur = s.duration_ms / 1000
-    // random cue in the 25-75% window so repeats never start the same
     s.startSec = dur > 30 ? dur * (0.25 + Math.random() * 0.5) : 0
-    s.src = blobCache.has(s.id) ? blobCache.get(s.id) : `/api/audio/${s.id}?start=${s.startSec.toFixed(1)}`
+    s.src = `/api/audio/${s.id}?start=${s.startSec.toFixed(1)}`
 
     return s
   }
@@ -138,7 +123,7 @@
     playing = null
   }
 
-  const FADE_MS = 280
+  const FADE_MS = 200
   let fadeRaf = 0
 
   // ramp every element's volume toward the selected deck side (null = silence)
@@ -162,15 +147,36 @@
   }
 
   function playSide(side) {
-    for (const el of els[activeDeck]) {
-      el.play()
-        .then(() => { audioBlocked = false })
-        .catch((why) => {
-          // fresh page load: the browser blocks audio until a user gesture
-          if (why?.name === 'NotAllowedError') audioBlocked = true
-          console.warn('play blocked:', why.name)
-        })
+    const idx = side === 'left' ? 0 : 1
+    const otherIdx = 1 - idx
+    const el = els[activeDeck][idx]
+    const other = els[activeDeck][otherIdx]
+
+    // lazy src: the non-playing side has no src until first tap, so it
+    // costs zero bandwidth while the other side plays.
+    if (!el.getAttribute('src')) {
+      el.src = decks[activeDeck][side].src
+      el.preload = 'auto'
+      el.load()
     }
+
+    el.play()
+      .then(() => { audioBlocked = false })
+      .catch((why) => {
+        // fresh page load: the browser blocks audio until a user gesture
+        if (why?.name === 'NotAllowedError') audioBlocked = true
+        console.warn('play blocked:', why.name)
+      })
+
+    // pause the previous side once the crossfade completes, stopping its
+    // download. the closure reads the live `playing` so a quick re-tap
+    // back to this side keeps it playing.
+    if (other && !other.paused) {
+      setTimeout(() => {
+        if (playing !== (otherIdx === 0 ? 'left' : 'right')) other.pause()
+      }, FADE_MS + 50)
+    }
+
     playing = side
     crossfade(activeDeck, side)
     // the string reads the live signal; build the graph inside the gesture,
@@ -229,31 +235,6 @@
     }
   }
 
-  // resolves when the element can actually emit sound; a slow stream must
-  // not block the handoff forever
-  function playReady(el) {
-    return new Promise((resolve) => {
-      let done = false
-
-      const finish = () => {
-        if (done) return
-        done = true
-        el.removeEventListener('canplay', finish)
-        clearTimeout(timer)
-        resolve()
-      }
-
-      if (el.readyState >= 3) {
-        finish()
-
-        return
-      }
-
-      el.addEventListener('canplay', finish)
-      const timer = setTimeout(finish, 2000)
-    })
-  }
-
   async function loadMatch(avoidPair = null) {
     err = ''
     let m = peek
@@ -276,12 +257,14 @@
   }
 
   async function presentPair(m) {
+    mark('pair:start')
     const next = left === null ? activeDeck : 1 - activeDeck
     const oldDeck = activeDeck
 
     // build the pair on the idle deck: blob copy when cached, stream otherwise
     decks[next] = { left: withSrc(m.left), right: withSrc(m.right) }
     await tick() // flush the new srcs into the idle deck's elements
+    mark('pair:tick-done')
 
     const elL = els[next][0]
     const elR = els[next][1]
@@ -289,43 +272,53 @@
     elR.volume = 0
     ensureAudioGraph()
 
-    for (const el of [elL, elR]) {
-      el.play()
-        .then(() => { audioBlocked = false })
-        .catch((why) => {
-          if (why?.name === 'NotAllowedError') audioBlocked = true
-          console.warn('play blocked:', why.name)
-        })
-    }
+    // Determine the playing side NOW so only that side gets a src and
+    // starts buffering during the fade. the other side gets its src on
+    // first tap — setting both srcs made both download simultaneously.
+    const firstSide = Math.random() < 0.5 ? 'left' : 'right'
+    const firstIdx = firstSide === 'left' ? 0 : 1
+    const firstEl = firstIdx === 0 ? elL : elR
+    firstEl.src = decks[next][firstSide].src
+    firstEl.preload = 'auto'
+    firstEl.load()
+    mark('pair:src-set')
 
-    // the old pair keeps playing until the new one can actually start
-    await Promise.all([playReady(elL), playReady(elR)])
-
+    // fade out the old pair first, swap covers while invisible, then start
+    // the new audio as the new covers fade in. starting audio before the
+    // swap is what showed stale covers over new sound.
+    mark('pair:fade-out-start')
     swapping = true
-    await sleep(FADE_MS) // covers fade out over the still-playing old pair
+    await sleep(FADE_MS)
+    mark('pair:swap')
     left = decks[next].left
     right = decks[next].right
     activeDeck = next
-    playing = Math.random() < 0.5 ? 'left' : 'right'
+    playing = firstSide
+
+    firstEl.play()
+      .then(() => { audioBlocked = false; mark('pair:audio-playing') })
+      .catch((why) => {
+        if (why?.name === 'NotAllowedError') audioBlocked = true
+        console.warn('play blocked:', why.name)
+      })
     pausedNow = false
     swapping = false
+    mark('pair:fade-in-start')
     crossfade(next, playing)
 
+    // clear the old deck's srcs so the browser stops any in-flight download
     if (oldDeck !== next) {
-      setTimeout(() => {
-        if (activeDeck === next) {
-          for (const el of els[oldDeck]) el?.pause()
-        }
-      }, FADE_MS + 150)
+      for (const el of els[oldDeck]) {
+        if (el) { el.pause(); el.removeAttribute('src'); el.load() }
+      }
     }
 
-    prefetch(left)
-    prefetch(right)
   }
 
   async function choose(side) {
     if (busy || !left || !right) return
     busy = true
+    mark('choose:start', { side })
     const winner = side === 'tie' ? 0 : side === 'left' ? left.id : right.id
     let res
     try {
@@ -333,6 +326,7 @@
         method: 'POST',
         body: { left: left.id, right: right.id, winner },
       })
+      mark('choose:post-done')
     } catch (e) {
       err = e.message
       busy = false
@@ -342,20 +336,23 @@
     streak = res.stable_streak
     if (res.done) {
       pauseAll()
+      celebrating = true
+      await sleep(1800)
       dispatch('finished')
       busy = false
       return
     }
-    // warm the peeked pair while the win flourish plays
+    // warm the peeked pair's art while the win flourish plays
     peek = res.next || null
     if (peek) {
-      prefetch(peek.left)
-      prefetch(peek.right)
+      mark('choose:warmart-start')
       warmArt(peek.left)
       warmArt(peek.right)
     }
     winningSide = side
+    mark('choose:win-start')
     await Promise.all([loadMatch([left.id, right.id]), sleep(side === 'tie' ? 400 : 500)])
+    mark('choose:done')
     winningSide = null
     busy = false
   }
@@ -392,8 +389,6 @@
         // the restored match plays a random side, like any other handoff
         pausedNow = false
         playSide(Math.random() < 0.5 ? 'left' : 'right')
-        prefetch(left)
-        prefetch(right)
       } else {
         await loadMatch()
       }
@@ -485,6 +480,12 @@
     </span>
   </header>
 
+  {#if list.status === 'active'}
+    <div class="progress" role="progressbar" aria-valuenow={streak} aria-valuemin={0} aria-valuemax={list.stable_limit}>
+      <div class="progress-bar" style={`width: ${(streak / list.stable_limit) * 100}%`}></div>
+    </div>
+  {/if}
+
   <main class:swapping>
     {#if !left}
       <div class="loading" role="status" aria-label="Loading first match">
@@ -500,10 +501,11 @@
         aria-label={left ? `Play ${left.title}` : 'Play left song'}
       >
         {#if left}
-          <!-- keyed: a reused img keeps painting the previous cover until the
-               new src decodes, ghosting the old pair under the new one -->
+          <!-- both keyed together: an unkeyed backdrop keeps painting the
+               previous cover until the new thumbnail downloads -->
           {#key left.id}
-            <img src={left.art} alt={left.album} />
+            <div class="art-bg" style={`background-image: url(${artSrc(left, 80)})`}></div>
+            <img src={artSrc(left, ART_W)} alt={left.album} on:load={() => mark('cover:loaded', { side: 'left', id: left.id })} />
           {/key}
           <div class="meta">
             <div class="names"><strong>{left.title}</strong><span class="muted">{left.artist}</span></div>
@@ -523,7 +525,8 @@
       >
         {#if right}
           {#key right.id}
-            <img src={right.art} alt={right.album} />
+            <div class="art-bg" style={`background-image: url(${artSrc(right, 80)})`}></div>
+            <img src={artSrc(right, ART_W)} alt={right.album} on:load={() => mark('cover:loaded', { side: 'right', id: right.id })} />
           {/key}
           <div class="meta">
             <div class="names"><strong>{right.title}</strong><span class="muted">{right.artist}</span></div>
@@ -540,10 +543,19 @@
     <button class="btn primary unmute" on:click={startAudio}><Play size={18} /> Tap to start audio</button>
   {/if}
 
+  {#if celebrating}
+    <div class="celebrate">
+      <div class="celebrate-inner">
+        <span class="celebrate-icon"><Trophy size={48} /></span>
+        <p class="celebrate-title">Toplist complete</p>
+        <p class="muted">{matches} {matches === 1 ? 'match' : 'matches'} played</p>
+      </div>
+    </div>
+  {/if}
+
   {#each [0, 1] as d}
     <audio
       bind:this={els[d][0]}
-      src={decks[d].left?.src}
       preload="none"
       on:loadedmetadata={(e) => seekToStart(e, decks[d].left)}
       on:canplay={(e) => seekToStart(e, decks[d].left)}
@@ -553,7 +565,6 @@
     ></audio>
     <audio
       bind:this={els[d][1]}
-      src={decks[d].right?.src}
       preload="none"
       on:loadedmetadata={(e) => seekToStart(e, decks[d].right)}
       on:canplay={(e) => seekToStart(e, decks[d].right)}
@@ -603,6 +614,16 @@
     gap: 8px;
     padding: 10px 16px;
     font-size: 14px;
+  }
+  .progress {
+    height: 3px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.4s ease;
   }
   header button {
     width: 44px;
@@ -654,10 +675,13 @@
     flex: 1;
     display: flex;
     min-height: 0;
-    transition: opacity 0.28s ease;
+    /* fast fade in: the new pair should snap into place */
+    transition: opacity 0.08s ease;
   }
   main.swapping {
     opacity: 0;
+    /* slower fade out: a gentle exit for the previous pair */
+    transition: opacity 0.2s ease;
   }
   .loading {
     flex: 1;
@@ -690,10 +714,49 @@
     border-radius: 999px;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
   }
+  .celebrate {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 40;
+    animation: fadein 0.3s ease;
+  }
+  .celebrate-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    animation: pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .celebrate-icon {
+    display: inline-flex;
+    color: var(--accent);
+    animation: bounce 0.6s ease infinite alternate;
+  }
+  .celebrate-title {
+    font-family: var(--display);
+    font-size: 28px;
+    font-weight: 700;
+    margin: 0;
+  }
+  @keyframes fadein {
+    from { opacity: 0; }
+  }
+  @keyframes pop {
+    from { transform: scale(0.6); opacity: 0; }
+  }
+  @keyframes bounce {
+    from { transform: translateY(0); }
+    to { transform: translateY(-8px); }
+  }
   .half {
     flex: 1;
     position: relative;
     overflow: hidden;
+    background: var(--panel);
     transition:
       opacity 0.6s ease,
       filter 0.6s ease;
@@ -714,12 +777,23 @@
       filter: brightness(1.14);
     }
   }
+  /* blur-up placeholder: the 80px thumbnail scaled up and blurred fills the
+     half instantly; the sized cover paints over it when the browser has it */
+  .art-bg {
+    position: absolute;
+    inset: -40px;
+    background-size: cover;
+    background-position: center;
+    filter: blur(40px) brightness(0.5);
+    z-index: 0;
+  }
   .half img {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     object-fit: cover;
+    z-index: 1;
     transition: transform 0.4s ease;
   }
   .half:hover img {
@@ -735,6 +809,7 @@
     padding: 48px 20px 20px;
     background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
     text-align: left;
+    z-index: 2;
   }
   .names {
     display: flex;
@@ -763,6 +838,7 @@
     height: 16px;
     opacity: 0.4;
     transition: opacity 0.3s ease;
+    z-index: 2;
   }
   .string.wave {
     opacity: 1;

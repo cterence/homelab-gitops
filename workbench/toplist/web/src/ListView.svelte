@@ -27,10 +27,18 @@
   $: short = list.status === 'pooling' && songs.length > 0 && songs.length < list.pool_size
   // a precondition failure is almost always missing Settings, so link there
   let errHref = ''
+  // pull errors render inline in the empty state, next to the button
+  let pullErr = ''
+  let pullErrHref = ''
 
   function fail(e) {
     err = e.message
     errHref = e.status === 412 ? '#/settings' : ''
+  }
+
+  function failPull(e) {
+    pullErr = e.message
+    pullErrHref = e.status === 412 ? '#/settings' : ''
   }
 
   // dialogs claim to be modal, so Tab stays inside them and focus returns to
@@ -99,8 +107,8 @@
   )
   // a ranking only exists once matches have been played: before that the rows
   // are the pool in pull order, and numbering them would claim an order the
-  // app never computed
-  $: rankedYet = list.matches > 0
+  // app never computed. a done list always shows its final ranking.
+  $: rankedYet = list.matches > 0 || list.status === 'done'
 
   async function refresh() {
     try {
@@ -113,8 +121,6 @@
       if (mine) list = mine
       songs = s
       unmatched = u
-      // an empty pool is the first thing to fill: open its section for it
-      if (songs.length === 0 && list.status === 'pooling') poolOpen = true
     } catch (e) {
       fail(e)
     }
@@ -123,6 +129,8 @@
   async function pull() {
     err = msg = ''
     errHref = ''
+    pullErr = ''
+    pullErrHref = ''
     busy = true
     try {
       const res = await api(`/api/lists/${list.id}/pool`, { method: 'POST' })
@@ -131,7 +139,10 @@
       // pool is filled: collapse it so Start ranking is the obvious next step
       poolOpen = false
     } catch (e) {
-      fail(e)
+      // when the pool is empty the pull button lives in the empty state,
+      // so its error renders there too
+      if (songs.length === 0) failPull(e)
+      else fail(e)
     }
     busy = false
   }
@@ -517,7 +528,9 @@
         {:else if list.status !== 'done' && songs.length >= 2}
           <button class="btn primary" on:click={rank}>Start ranking</button>
         {/if}
-        <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+        {#if songs.length > 0}
+          <a class="btn" href={`/api/lists/${list.id}/export.csv`}>Export CSV</a>
+        {/if}
       </div>
     </div>
 
@@ -529,7 +542,7 @@
     {/if}
 
     {#if !rankedYet && ranked.length}
-      <p class="muted">Play some matches to build a ranking. The pool is listed as pulled.</p>
+      <p class="muted">No matches played yet.</p>
     {/if}
 
     {#if rankedYet && ranked.length}
@@ -556,10 +569,20 @@
           </li>
         {/each}
       </ol>
+    {:else if list.status === 'pooling' && songs.length === 0}
+      <div class="emptystate">
+        <button class="btn primary" disabled={busy} on:click={pull}>
+          {busy ? 'Pulling…' : 'Pull top played'}
+        </button>
+        {#if pullErr}
+          <p class="error" role="alert">
+            {pullErr}
+            {#if pullErrHref}<a href={pullErrHref}>Open Settings</a>{/if}
+          </p>
+        {/if}
+      </div>
     {:else if list.status === 'pooling'}
-      <p class="muted">Fill the candidate pool below first, then play matches to build a ranking.</p>
-    {:else}
-      <p class="muted">The pool is empty.</p>
+      <p class="muted">Pool needs at least 2 songs.</p>
     {/if}
 
     {#if list.matches > 0}
@@ -596,7 +619,7 @@
             <span class="muted">{missed.length === 1 ? '1 chart entry' : `${missed.length} chart entries`}</span>
             <span class="chev" aria-hidden="true"><ChevronDown size={16} /></span>
           </summary>
-          <p class="muted">Jellyfin search found nothing for these entries. Find picks a song by hand. Skip leaves the entry out of the pool.</p>
+          <p class="muted">No Jellyfin match found.</p>
           {#each missed as u (u.id)}
             <div class="umrow">
               <div class="pin">
@@ -622,10 +645,7 @@
             <span class="muted">{duped.length === 1 ? '1 chart entry' : `${duped.length} chart entries`}</span>
             <span class="chev" aria-hidden="true"><ChevronDown size={16} /></span>
           </summary>
-          <p class="muted">
-            Each entry resolved to the pooled song shown on its row. Confirm clears the row; the pool keeps the recording.
-            Pick another when the chart means a different one. Every pull rebuilds this report: a cleared row returns while the chart still lists the entry.
-          </p>
+          <p class="muted">Already in the pool.</p>
           {#each duped as u (u.id)}
             <div class="umrow">
               <div class="pin">
@@ -657,16 +677,18 @@
       {/if}
 
       {#if list.status === 'pooling'}
-        <div class="row">
-          <button
-            class="btn"
-            class:danger={armed === 'pull'}
-            disabled={busy}
-            on:click={() => (songs.length === 0 ? pull() : arm('pull', pull))}
-          >
-            {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
-          </button>
-        </div>
+        {#if songs.length > 0}
+          <div class="row">
+            <button
+              class="btn"
+              class:danger={armed === 'pull'}
+              disabled={busy}
+              on:click={() => arm('pull', pull)}
+            >
+              {busy ? 'Pulling…' : armed === 'pull' ? 'Replace pool?' : 'Pull top played'}
+            </button>
+          </div>
+        {/if}
 
         {#if short}
           <div class="short">
@@ -691,7 +713,7 @@
           {/if}
         </div>
       {:else}
-        <p class="muted">Frozen while ranking. Reset the ranking to edit the pool.</p>
+        <p class="muted">Pool is frozen during ranking.</p>
       {/if}
 
       {#if songs.length}
@@ -720,8 +742,6 @@
             </li>
           {/each}
         </ul>
-      {:else if list.status === 'pooling'}
-        <p class="muted">Empty. Pull your most-played songs or add some manually.</p>
       {/if}
     </details>
   {/if}
@@ -831,7 +851,7 @@
         <div class="row findactions">
           <button class="btn" type="button" on:click={closeFind}>Cancel</button>
           {#if findTarget.song}
-            <p class="muted hint">Replaces the media only: the rating and played matches stay.</p>
+            <p class="muted hint">Keeps rating and matches.</p>
           {:else}
             <button
               class="btn danger"
@@ -1004,6 +1024,18 @@
     justify-content: flex-end;
     gap: 10px;
     margin-top: 14px;
+  }
+  .emptystate {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 8px 0;
+  }
+  .emptystate .btn.primary {
+    min-height: 44px;
+    padding: 10px 24px;
+    font-size: 15px;
   }
   .situational .btn {
     font-size: 13px;
@@ -1204,6 +1236,7 @@
   a.btn {
     text-decoration: none;
     display: inline-block;
+    color: var(--ink);
   }
   /* a phone cannot fit the row on one line: the meta drops under the title
      instead of squeezing it to two characters */

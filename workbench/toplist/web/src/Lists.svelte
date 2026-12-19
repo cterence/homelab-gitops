@@ -7,6 +7,7 @@
   const dispatch = createEventDispatcher()
 
   let lists = []
+  let settings = null
   let err = ''
   let showCreate = false
   let name = ''
@@ -20,10 +21,22 @@
 
   async function refresh() {
     try {
-      lists = await api('/api/lists')
+      const [l, s] = await Promise.all([
+        api('/api/lists'),
+        api('/api/settings').catch(() => null),
+      ])
+      lists = l
+      settings = s
     } catch (e) {
       err = e.message
     }
+  }
+
+  // which stats sources have credentials stored
+  $: sourceStatus = {
+    koito: settings?.koito?.url && settings?.koito?.key_set,
+    lastfm: settings?.lastfm?.user && settings?.lastfm?.key_set,
+    jellyfin: !!settings?.jellyfin?.url,
   }
 
   async function openCreate() {
@@ -33,8 +46,11 @@
     nameEl?.focus()
   }
 
+  let creating = false
+
   async function create() {
     err = ''
+    creating = true
     const poolSize = poolSel === 'custom' ? +poolCustom : +poolSel
     try {
       const res = await api('/api/lists', {
@@ -44,12 +60,26 @@
       name = ''
       showCreate = false
       await refresh()
-      // land straight in the new list: its pool is the first thing to fill
       const created = lists.find((l) => l.id === res.id)
-      if (created) dispatch('open', created)
+      if (!created) return
+
+      // try to pull the pool right away: the fastest path to the first match
+      try {
+        await api(`/api/lists/${res.id}/pool`, { method: 'POST' })
+        const songs = await api(`/api/lists/${res.id}/songs`)
+        if (songs.length >= 2) {
+          created.songs = songs.length
+          dispatch('rank', created)
+          return
+        }
+      } catch {
+        // pull failed (not configured, chart empty): land in the list view
+      }
+      dispatch('open', created)
     } catch (e) {
       err = e.message
     }
+    creating = false
   }
 
   // two-step inline confirmation instead of a native dialog
@@ -95,50 +125,72 @@
       on:click|self={() => (showCreate = false)}
       on:keydown={(e) => e.key === 'Escape' && (showCreate = false)}
     >
-      <form class="card" on:submit|preventDefault={create}>
-        <div class="grid">
-          <div class="field">
-            <label for="name">Name</label>
-            <input id="name" bind:this={nameEl} bind:value={name} placeholder="All-time favorites" required />
-          </div>
-          <div class="field">
-            <label for="source">Stats source</label>
+      <form class="card createcard" on:submit|preventDefault={create}>
+        <h2>New toplist</h2>
+
+        <div class="field">
+          <label for="name">Name</label>
+          <input id="name" bind:this={nameEl} bind:value={name} placeholder="All-time favorites" required />
+        </div>
+
+        <div class="field">
+          <label for="source">Source</label>
+          <div class="source-row">
             <select id="source" bind:value={source}>
               <option value="koito">Koito</option>
               <option value="lastfm">Last.fm</option>
               <option value="jellyfin">Jellyfin plays</option>
             </select>
+            {#if settings}
+              <span
+                class="dot"
+                class:ok={sourceStatus[source]}
+                class:warn={!sourceStatus[source]}
+                title={sourceStatus[source] ? 'Connected' : 'Not configured — see Settings'}
+              ></span>
+            {/if}
           </div>
+          {#if settings && !sourceStatus[source]}
+            <a class="settings-link" href="#/settings">Connect in Settings</a>
+          {/if}
+        </div>
+
+        <div class="field-row">
           <div class="field">
-            <label for="topn">List size (top N)</label>
+            <label for="topn">Top N</label>
             <input id="topn" type="number" min="1" max="200" bind:value={topN} />
           </div>
           <div class="field">
-            <label for="pool">Candidate pool</label>
+            <label for="pool">Pool size</label>
             <select id="pool" bind:value={poolSel}>
-              <option value="25">25 songs</option>
-              <option value="50">50 songs</option>
-              <option value="100">100 songs</option>
-              <option value="150">150 songs</option>
-              <option value="200">200 songs</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="150">150</option>
+              <option value="200">200</option>
               <option value="custom">Custom…</option>
             </select>
-            {#if poolSel === 'custom'}
-              <input
-                id="poolcustom"
-                type="number"
-                min="2"
-                max="500"
-                bind:value={poolCustom}
-                placeholder="2–500"
-                required
-              />
-            {/if}
           </div>
         </div>
+        {#if poolSel === 'custom'}
+          <div class="field">
+            <input
+              id="poolcustom"
+              type="number"
+              min="2"
+              max="500"
+              bind:value={poolCustom}
+              placeholder="2–500"
+              required
+            />
+          </div>
+        {/if}
+
         {#if err}<p class="error" role="alert">{err}</p>{/if}
         <div class="row">
-          <button class="btn primary" type="submit">Create list</button>
+          <button class="btn primary" type="submit" disabled={creating}>
+            {creating ? 'Creating…' : 'Create list'}
+          </button>
           <button class="btn" type="button" on:click={() => (showCreate = false)}>Cancel</button>
         </div>
       </form>
@@ -174,7 +226,7 @@
         </div>
       </div>
     {:else}
-      <p class="muted">No lists yet. Create one, pull your most-played songs, and start ranking.</p>
+      <p class="muted">No lists yet.</p>
     {/each}
   </div>
 
@@ -205,15 +257,24 @@
   .overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(0, 0, 0, 0.72);
     display: flex;
     align-items: center;
     justify-content: center;
     z-index: 20;
     padding: 16px;
   }
-  .overlay form {
-    width: min(680px, 100%);
+  .createcard {
+    width: min(480px, 100%);
+    max-height: 85vh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .createcard h2 {
+    margin: 0;
+    font-size: 20px;
   }
   .overlay .row {
     gap: 10px;
@@ -223,13 +284,41 @@
     flex-direction: column;
     gap: 16px;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr 1fr;
-    gap: 14px;
-  }
   .row {
     display: flex;
+  }
+  .field-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  .source-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .source-row select {
+    flex: 1;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot.ok {
+    background: #8fce74;
+  }
+  .dot.warn {
+    background: #f0b57a;
+  }
+  .settings-link {
+    font-size: 13px;
+    color: var(--muted);
+    text-decoration: underline;
+  }
+  .settings-link:hover {
+    color: var(--ink);
   }
   .lists {
     display: flex;
@@ -297,10 +386,5 @@
   .del:focus-visible {
     color: #f08c7a;
     background: transparent;
-  }
-  @media (max-width: 720px) {
-    .grid {
-      grid-template-columns: 1fr 1fr;
-    }
   }
 </style>

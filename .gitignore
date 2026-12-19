@@ -17,6 +17,8 @@ workbench/gitea-mirror-sync/gitea-mirror-sync
 workbench/pg2sqlite/pg2sqlite
 workbench/toplist/toplist
 workbench/toplist/.dev/
+workbench/toplist/e2e/shots/
+workbench/toplist/e2e/node_modules/
 workbench/toplist/web/node_modules/
 workbench/docs/public/
 workbench/docs/.hugo_build.lock
