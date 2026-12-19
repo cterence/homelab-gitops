@@ -528,7 +528,7 @@
       <div class="celebrate-inner">
         <Trophy size={48} class="celebrate-icon" />
         <p class="celebrate-title">Toplist complete</p>
-        <p class="muted">{matches} matches played</p>
+        <p class="muted">{matches} {matches === 1 ? 'match' : 'matches'} played</p>
       </div>
     </div>
   {/if}
