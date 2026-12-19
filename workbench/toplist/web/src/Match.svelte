@@ -12,6 +12,7 @@
   let right = null
   let playing = null // 'left' | 'right'
   let busy = false
+  let swapping = false
   let err = ''
   let matches = list.matches || 0
   let streak = list.stable_streak || 0
@@ -142,15 +143,30 @@
   }
 
   function playSide(side) {
-    for (const el of els[activeDeck]) {
-      el.play()
-        .then(() => { audioBlocked = false })
-        .catch((why) => {
-          // fresh page load: the browser blocks audio until a user gesture
-          if (why?.name === 'NotAllowedError') audioBlocked = true
-          console.warn('play blocked:', why.name)
-        })
+    const idx = side === 'left' ? 0 : 1
+    const otherIdx = 1 - idx
+    const el = els[activeDeck][idx]
+    const other = els[activeDeck][otherIdx]
+
+    // only stream the selected side; the other starts downloading on tap.
+    // playing both doubles bandwidth for audio the user cannot hear.
+    el.play()
+      .then(() => { audioBlocked = false })
+      .catch((why) => {
+        // fresh page load: the browser blocks audio until a user gesture
+        if (why?.name === 'NotAllowedError') audioBlocked = true
+        console.warn('play blocked:', why.name)
+      })
+
+    // pause the previous side once the crossfade completes, stopping its
+    // download. the closure reads the live `playing` so a quick re-tap
+    // back to this side keeps it playing.
+    if (other && !other.paused) {
+      setTimeout(() => {
+        if (playing !== (otherIdx === 0 ? 'left' : 'right')) other.pause()
+      }, FADE_MS + 50)
     }
+
     playing = side
     crossfade(activeDeck, side)
     // the string reads the live signal; build the graph inside the gesture,
@@ -244,22 +260,27 @@
     elR.volume = 0
     ensureAudioGraph()
 
-    for (const el of [elL, elR]) {
-      el.play()
-        .then(() => { audioBlocked = false })
-        .catch((why) => {
-          if (why?.name === 'NotAllowedError') audioBlocked = true
-          console.warn('play blocked:', why.name)
-        })
-    }
-
-    // instant swap: covers change in the same frame as the audio handoff.
-    // a fade here shows the previous covers while the new audio plays.
+    // fade out the old pair first, swap covers while invisible, then start
+    // the new audio as the new covers fade in. starting audio before the
+    // swap is what showed stale covers over new sound.
+    swapping = true
+    await sleep(FADE_MS)
     left = decks[next].left
     right = decks[next].right
     activeDeck = next
     playing = Math.random() < 0.5 ? 'left' : 'right'
+
+    // only stream the audible side — playing both doubles bandwidth for
+    // audio the user cannot hear. the other side starts on first tap.
+    const el = playing === 'left' ? elL : elR
+    el.play()
+      .then(() => { audioBlocked = false })
+      .catch((why) => {
+        if (why?.name === 'NotAllowedError') audioBlocked = true
+        console.warn('play blocked:', why.name)
+      })
     pausedNow = false
+    swapping = false
     crossfade(next, playing)
 
     if (oldDeck !== next) {
@@ -332,9 +353,12 @@
         await tick()
         els[next][0].volume = 0
         els[next][1].volume = 0
+        swapping = true
+        await sleep(FADE_MS)
         activeDeck = next
         left = decks[next].left
         right = decks[next].right
+        swapping = false
         // the restored match plays a random side, like any other handoff
         pausedNow = false
         playSide(Math.random() < 0.5 ? 'left' : 'right')
@@ -344,6 +368,7 @@
     } catch (e) {
       err = e.message
     }
+    swapping = false
     busy = false
   }
 
@@ -434,7 +459,7 @@
     </div>
   {/if}
 
-  <main>
+  <main class:swapping>
     {#if !left}
       <div class="loading" role="status" aria-label="Loading first match">
         <span class="spinner"></span>
@@ -625,6 +650,10 @@
     flex: 1;
     display: flex;
     min-height: 0;
+    transition: opacity 0.28s ease;
+  }
+  main.swapping {
+    opacity: 0;
   }
   .loading {
     flex: 1;
