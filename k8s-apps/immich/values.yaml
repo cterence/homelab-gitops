@@ -4,6 +4,13 @@
 
 # These entries are shared between all the Immich components
 immich:
+  # empty value neutralizes the chart-default deprecated var; immich ignores empty env vars
+  controllers:
+    main:
+      containers:
+        main:
+          env:
+            IMMICH_MACHINE_LEARNING_URL: ""
   immich:
     metrics:
       # Enabling this will create the service monitors needed to monitor immich with the prometheus operator
@@ -79,9 +86,6 @@ immich:
   # Immich components
   server:
     enabled: true
-    IMMICH_MACHINE_LEARNING_URL: '{{ printf "http://%s-machine-learning:3003" .Release.Name }}'
-    IMMICH_LOG_LEVEL: log
-    IMMICH_CONFIG_FILE: /config/immich-config.yaml
     controllers:
       main:
         strategy: Recreate
@@ -114,6 +118,8 @@ immich:
                   secretKeyRef:
                     name: immich-pocket-id-client-secret
                     key: client-secret
+              IMMICH_CONFIG_MACHINE_LEARNING_URLS: '{{ printf "http://%s-machine-learning:3003" .Release.Name }}'
+              IMMICH_CONFIG_LOGGING_LEVEL: log
             image:
               repository: ghcr.io/immich-app/immich-server
               pullPolicy: IfNotPresent
