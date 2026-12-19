@@ -26,7 +26,11 @@ spec:
           barmanObjectName: immich-cnpg-cluster-blue-backups
           serverName: immich-cnpg-cluster-blue
   failoverDelay: 0
-  imageName: ghcr.io/cloudnative-pg/postgresql:19.0-202612140810-standard-trixie@sha256:9955fe9f9b675c4c4ac3891b96ea58a69dc7e029211c9d6a6cd1b2b68deb57c9
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ImageCatalog
+    name: immich-cnpg-catalog
+    major: 19
   imagePullPolicy: IfNotPresent
   immediateShutdownTimeout: 30
   instances: 1
@@ -51,9 +55,7 @@ spec:
   postgresUID: 26
   postgresql:
     extensions:
-      - image:
-          reference: ghcr.io/pgsty/cnpg/vchord:1.5.0-19@sha256:b153163e0c6d131f946849c9fb18b4e40bd5da375d83585a0bcc45af84c0893f
-        name: vchord
+      - name: vchord
     parameters:
       archive_mode: "on"
       archive_timeout: 5min
