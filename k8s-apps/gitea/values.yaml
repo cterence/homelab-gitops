@@ -158,23 +158,7 @@ gitea:
   ## @param ingress.hosts[0].paths[0].path Default Ingress path
   ## @param ingress.tls Ingress tls settings
   ingress:
-    enabled: true
-    className: "traefik"
-    pathType: ImplementationSpecific
-    annotations:
-      external-dns.kubernetes.io/target: home.terence.cloud
-      external-dns.kubernetes.io/cloudflare-proxied: "false"
-      cert-manager.io/cluster-issuer: letsencrypt
-      traefik.ingress.kubernetes.io/router.tls.options: cert-manager-client-auth@kubernetescrd
-      traefik.ingress.kubernetes.io/router.middlewares: traefik-ip-allowlist@kubernetescrd
-    hosts:
-      - host: git.terence.cloud
-        paths:
-          - path: /
-    tls:
-      - secretName: gitea-tls
-        hosts:
-          - git.terence.cloud
+    enabled: false
 
   ## @section deployment
   #
@@ -376,6 +360,8 @@ gitea:
       #  APP_NAME: "Gitea: Git with a cup of tea"
       #  RUN_MODE: dev
       server:
+        DOMAIN: git.snow-delta.ts.net
+        ROOT_URL: https://git.snow-delta.ts.net
         SSH_PORT: 22 # rootful image
         SSH_LISTEN_PORT: 2222 # rootless image
       database:
