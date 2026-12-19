@@ -8,7 +8,8 @@ cleans up the temporary clusters, and pushes the results as OTLP metrics.
 ## How it works
 
 1. **Discovery** — Lists all CNPG clusters using the barman-cloud plugin
-   method across all namespaces. Optionally filtered by glob patterns.
+   method across all namespaces. Clusters annotated `cnpg.io/hibernation: on`
+   are skipped. Optionally filtered by glob patterns.
 
 2. **Capacity check** — Queries Prometheus for available disk space and
    computes the maximum concurrency that fits. Auto-detection tries from

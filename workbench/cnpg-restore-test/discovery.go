@@ -87,6 +87,13 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 	ns, _ := metadata["namespace"].(string)
 	name, _ := metadata["name"].(string)
 
+	// Hibernated clusters have no source pods to verify against.
+	annotations, _ := metadata["annotations"].(map[string]any)
+	if annotations["cnpg.io/hibernation"] == "on" {
+		slog.Info("skipping hibernated cluster", "namespace", ns, "name", name)
+		return nil, nil
+	}
+
 	// Find the barman-cloud plugin and its barmanObjectName
 	plugins, _ := spec["plugins"].([]any)
 
