@@ -230,31 +230,6 @@
     }
   }
 
-  // resolves when the element can actually emit sound; a slow stream must
-  // not block the handoff forever
-  function playReady(el) {
-    return new Promise((resolve) => {
-      let done = false
-
-      const finish = () => {
-        if (done) return
-        done = true
-        el.removeEventListener('canplay', finish)
-        clearTimeout(timer)
-        resolve()
-      }
-
-      if (el.readyState >= 3) {
-        finish()
-
-        return
-      }
-
-      el.addEventListener('canplay', finish)
-      const timer = setTimeout(finish, 2000)
-    })
-  }
-
   async function loadMatch(avoidPair = null) {
     err = ''
     let m = peek
@@ -299,11 +274,10 @@
         })
     }
 
-    // the old pair keeps playing until the new one can actually start
-    await Promise.all([playReady(elL), playReady(elR)])
-
+    // visual swap only: a failed audio stream must not block the pair from
+    // showing. the crossfade ramps volumes from whatever state they are in.
     swapping = true
-    await sleep(FADE_MS) // covers fade out over the still-playing old pair
+    await sleep(FADE_MS)
     left = decks[next].left
     right = decks[next].right
     activeDeck = next

@@ -107,8 +107,8 @@
   )
   // a ranking only exists once matches have been played: before that the rows
   // are the pool in pull order, and numbering them would claim an order the
-  // app never computed
-  $: rankedYet = list.matches > 0
+  // app never computed. a done list always shows its final ranking.
+  $: rankedYet = list.matches > 0 || list.status === 'done'
 
   async function refresh() {
     try {
@@ -1236,6 +1236,7 @@
   a.btn {
     text-decoration: none;
     display: inline-block;
+    color: var(--ink);
   }
   /* a phone cannot fit the row on one line: the meta drops under the title
      instead of squeezing it to two characters */
