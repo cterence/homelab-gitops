@@ -499,7 +499,7 @@
   {#if celebrating}
     <div class="celebrate">
       <div class="celebrate-inner">
-        <Trophy size={48} class="celebrate-icon" />
+        <span class="celebrate-icon"><Trophy size={48} /></span>
         <p class="celebrate-title">Toplist complete</p>
         <p class="muted">{matches} {matches === 1 ? 'match' : 'matches'} played</p>
       </div>
@@ -684,6 +684,7 @@
     animation: pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
   .celebrate-icon {
+    display: inline-flex;
     color: var(--accent);
     animation: bounce 0.6s ease infinite alternate;
   }
