@@ -20,6 +20,7 @@ app-template:
         timeZone: UTC
       annotations:
         reloader.stakater.com/auto: "true"
+        argocd.argoproj.io/ignore-healthcheck: "true"
       containers:
         main:
           image:
@@ -65,7 +66,8 @@ app-template:
           name: "{{ .Release.Name }}"
         rules:
           - apiGroups: ["postgresql.cnpg.io"]
-            resources: ["clusters", "backups", "scheduledbackups", "imagecatalogs"]
+            resources:
+              ["clusters", "backups", "scheduledbackups", "imagecatalogs"]
             verbs: ["get", "list", "watch", "create", "delete"]
           - apiGroups: ["barmancloud.cnpg.io"]
             resources: ["objectstores"]
