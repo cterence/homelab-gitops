@@ -24,6 +24,8 @@ type ClusterInfo struct {
 	Database        string
 	ObjectStoreName string
 	ObjectStoreSpec map[string]any
+	ImageCatalogRef map[string]any
+	PostgreSQL      map[string]any
 }
 
 var (
@@ -171,6 +173,14 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 		}
 	}
 
+	// Capture imageCatalogRef so the restore cluster uses the same image
+	// (including any extension sidecars like vchord).
+	imageCatalogRef, _ := spec["imageCatalogRef"].(map[string]any)
+
+	// Capture postgresql config (extensions, shared_preload_libraries, parameters)
+	// so the restore cluster can load the same extensions present in the backup.
+	postgreSQL, _ := spec["postgresql"].(map[string]any)
+
 	return &ClusterInfo{
 		Namespace:       ns,
 		Name:            name,
@@ -180,6 +190,8 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 		Database:        database,
 		ObjectStoreName: objectStoreName,
 		ObjectStoreSpec: objStoreSpec,
+		ImageCatalogRef: imageCatalogRef,
+		PostgreSQL:      postgreSQL,
 	}, nil
 }
 
