@@ -142,6 +142,54 @@ func (c *Client) waitForObjectStore(ctx context.Context, ns, name string, timeou
 func (c *Client) createRestoreCluster(ctx context.Context, targetNS string, ci ClusterInfo) error {
 	restoreName := ci.Name + "-restore"
 
+	// Use the source cluster's imageCatalogRef so extension sidecars
+	// (e.g. vchord for immich) are available during restore.
+	// Fall back to the default postgresql ClusterImageCatalog if not set.
+	imageCatalogRef := ci.ImageCatalogRef
+	if imageCatalogRef == nil {
+		imageCatalogRef = map[string]any{
+			"apiGroup": "postgresql.cnpg.io",
+			"kind":     "ClusterImageCatalog",
+			"major":    ci.MajorVersion,
+			"name":     "postgresql",
+		}
+	}
+
+	spec := map[string]any{
+		"instances":       1,
+		"postgresUID":     int64(26),
+		"postgresGID":     int64(26),
+		"imageCatalogRef": imageCatalogRef,
+		"storage": map[string]any{
+			"size":         ci.StorageSize,
+			"storageClass": "cnpg-restore-test",
+		},
+		"enableSuperuserAccess": true,
+		"bootstrap": map[string]any{
+			"recovery": map[string]any{
+				"source": "origin",
+			},
+		},
+		"externalClusters": []any{
+			map[string]any{
+				"name": "origin",
+				"plugin": map[string]any{
+					"name": "barman-cloud.cloudnative-pg.io",
+					"parameters": map[string]any{
+						"barmanObjectName": ci.ObjectStoreName,
+						"serverName":       ci.Name,
+					},
+				},
+			},
+		},
+	}
+
+	// Copy postgresql config (extensions, shared_preload_libraries, parameters)
+	// from the source cluster so the restore can load required extensions.
+	if ci.PostgreSQL != nil {
+		spec["postgresql"] = ci.PostgreSQL
+	}
+
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "postgresql.cnpg.io/v1",
@@ -150,39 +198,7 @@ func (c *Client) createRestoreCluster(ctx context.Context, targetNS string, ci C
 				"name":      restoreName,
 				"namespace": targetNS,
 			},
-			"spec": map[string]any{
-				"instances":   1,
-				"postgresUID": int64(26),
-				"postgresGID": int64(26),
-				"imageCatalogRef": map[string]any{
-					"apiGroup": "postgresql.cnpg.io",
-					"kind":     "ClusterImageCatalog",
-					"major":    ci.MajorVersion,
-					"name":     "postgresql",
-				},
-				"storage": map[string]any{
-					"size":         ci.StorageSize,
-					"storageClass": "cnpg-restore-test",
-				},
-				"enableSuperuserAccess": true,
-				"bootstrap": map[string]any{
-					"recovery": map[string]any{
-						"source": "origin",
-					},
-				},
-				"externalClusters": []any{
-					map[string]any{
-						"name": "origin",
-						"plugin": map[string]any{
-							"name": "barman-cloud.cloudnative-pg.io",
-							"parameters": map[string]any{
-								"barmanObjectName": ci.ObjectStoreName,
-								"serverName":       ci.Name,
-							},
-						},
-					},
-				},
-			},
+			"spec": spec,
 		},
 	}
 
