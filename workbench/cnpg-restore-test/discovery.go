@@ -16,16 +16,17 @@ import (
 
 // ClusterInfo holds everything we need to restore a cluster.
 type ClusterInfo struct {
-	Namespace       string
-	Name            string
-	StorageSize     string
-	StorageBytes    int64
-	MajorVersion    int64
-	Database        string
-	ObjectStoreName string
-	ObjectStoreSpec map[string]any
-	ImageCatalogRef map[string]any
-	PostgreSQL      map[string]any
+	Namespace        string
+	Name             string
+	StorageSize      string
+	StorageBytes     int64
+	MajorVersion     int64
+	Database         string
+	ObjectStoreName  string
+	ObjectStoreSpec  map[string]any
+	ImageCatalogRef  map[string]any
+	ImageCatalogSpec map[string]any
+	PostgreSQL       map[string]any
 }
 
 var (
@@ -43,6 +44,11 @@ var (
 		Group:    "postgresql.cnpg.io",
 		Version:  "v1",
 		Resource: "backups",
+	}
+	imageCatalogGVR = schema.GroupVersionResource{
+		Group:    "postgresql.cnpg.io",
+		Version:  "v1",
+		Resource: "imagecatalogs",
 	}
 )
 
@@ -177,21 +183,38 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 	// (including any extension sidecars like vchord).
 	imageCatalogRef, _ := spec["imageCatalogRef"].(map[string]any)
 
+	// A namespaced ImageCatalog is only visible in its own namespace, so
+	// fetch its spec here to copy it into the restore namespace later.
+	// ClusterImageCatalogs are cluster-scoped and need no copy.
+	var imageCatalogSpec map[string]any
+	if kind, _ := imageCatalogRef["kind"].(string); kind == "ImageCatalog" {
+		catalogName, _ := imageCatalogRef["name"].(string)
+		if catalogName != "" {
+			catalog, err := c.dynamic.Resource(imageCatalogGVR).Namespace(ns).Get(ctx, catalogName, metav1.GetOptions{})
+			if err != nil {
+				return nil, fmt.Errorf("getting ImageCatalog %s/%s: %w", ns, catalogName, err)
+			}
+
+			imageCatalogSpec, _ = catalog.UnstructuredContent()["spec"].(map[string]any)
+		}
+	}
+
 	// Capture postgresql config (extensions, shared_preload_libraries, parameters)
 	// so the restore cluster can load the same extensions present in the backup.
 	postgreSQL, _ := spec["postgresql"].(map[string]any)
 
 	return &ClusterInfo{
-		Namespace:       ns,
-		Name:            name,
-		StorageSize:     storageSize,
-		StorageBytes:    storageBytes,
-		MajorVersion:    major,
-		Database:        database,
-		ObjectStoreName: objectStoreName,
-		ObjectStoreSpec: objStoreSpec,
-		ImageCatalogRef: imageCatalogRef,
-		PostgreSQL:      postgreSQL,
+		Namespace:        ns,
+		Name:             name,
+		StorageSize:      storageSize,
+		StorageBytes:     storageBytes,
+		MajorVersion:     major,
+		Database:         database,
+		ObjectStoreName:  objectStoreName,
+		ObjectStoreSpec:  objStoreSpec,
+		ImageCatalogRef:  imageCatalogRef,
+		ImageCatalogSpec: imageCatalogSpec,
+		PostgreSQL:       postgreSQL,
 	}, nil
 }
 

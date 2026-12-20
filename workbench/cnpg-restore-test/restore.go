@@ -145,7 +145,7 @@ func (c *Client) createRestoreCluster(ctx context.Context, targetNS string, ci C
 	// Use the source cluster's imageCatalogRef so extension sidecars
 	// (e.g. vchord for immich) are available during restore.
 	// Fall back to the default postgresql ClusterImageCatalog if not set.
-	imageCatalogRef := ci.ImageCatalogRef
+	imageCatalogRef := maps.Clone(ci.ImageCatalogRef)
 	if imageCatalogRef == nil {
 		imageCatalogRef = map[string]any{
 			"apiGroup": "postgresql.cnpg.io",
@@ -153,6 +153,16 @@ func (c *Client) createRestoreCluster(ctx context.Context, targetNS string, ci C
 			"major":    ci.MajorVersion,
 			"name":     "postgresql",
 		}
+	} else if ci.ImageCatalogSpec != nil {
+		// The source uses a namespaced ImageCatalog, invisible from the
+		// restore namespace: copy it there under a per-cluster name so
+		// clusters sharing a catalog don't race on a single copy.
+		catalogName := ci.Name + "-catalog"
+		if err := c.createRestoreImageCatalog(ctx, targetNS, catalogName, ci.ImageCatalogSpec); err != nil {
+			return fmt.Errorf("creating ImageCatalog: %w", err)
+		}
+
+		imageCatalogRef["name"] = catalogName
 	}
 
 	spec := map[string]any{
@@ -230,6 +240,51 @@ func (c *Client) createRestoreCluster(ctx context.Context, targetNS string, ci C
 	}
 
 	slog.Info("created Cluster", "namespace", targetNS, "name", restoreName)
+
+	return nil
+}
+
+func (c *Client) createRestoreImageCatalog(ctx context.Context, targetNS, name string, spec map[string]any) error {
+	obj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "postgresql.cnpg.io/v1",
+			"kind":       "ImageCatalog",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": targetNS,
+			},
+			"spec": spec,
+		},
+	}
+
+	_, err := c.dynamic.Resource(imageCatalogGVR).Namespace(targetNS).Create(ctx, obj, metav1.CreateOptions{})
+	if err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("creating ImageCatalog %s: %w", name, err)
+		}
+
+		// If it already exists from a previous run, delete and recreate
+		slog.Info("ImageCatalog already exists, replacing", "namespace", targetNS, "name", name)
+
+		if delErr := c.dynamic.Resource(imageCatalogGVR).Namespace(targetNS).Delete(ctx, name, metav1.DeleteOptions{}); delErr != nil {
+			return fmt.Errorf("deleting existing ImageCatalog %s: %w", name, delErr)
+		}
+
+		// Wait for deletion
+		_ = wait.PollUntilContextTimeout(ctx, 2*time.Second, 1*time.Minute, false, func(ctx context.Context) (bool, error) {
+			_, err := c.dynamic.Resource(imageCatalogGVR).Namespace(targetNS).Get(ctx, name, metav1.GetOptions{})
+			return err != nil, nil
+		})
+
+		obj.SetResourceVersion("")
+
+		_, err = c.dynamic.Resource(imageCatalogGVR).Namespace(targetNS).Create(ctx, obj, metav1.CreateOptions{})
+		if err != nil {
+			return fmt.Errorf("creating ImageCatalog %s: %w", name, err)
+		}
+	}
+
+	slog.Info("created ImageCatalog", "namespace", targetNS, "name", name)
 
 	return nil
 }

@@ -47,6 +47,13 @@ func (c *Client) cleanupOne(ctx context.Context, cfg Config, vr VerifyResult) {
 		slog.Debug("deleting ObjectStore", "name", storeName, "error", err)
 	}
 
+	if vr.Info.ImageCatalogSpec != nil {
+		catalogName := vr.Info.Name + "-catalog"
+		if err := c.dynamic.Resource(imageCatalogGVR).Namespace(cfg.Namespace).Delete(ctx, catalogName, metav1.DeleteOptions{}); err != nil {
+			slog.Debug("deleting ImageCatalog", "name", catalogName, "error", err)
+		}
+	}
+
 	slog.Info("cleanup complete", "cluster", clusterName)
 }
 

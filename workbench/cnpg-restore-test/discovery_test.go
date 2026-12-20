@@ -30,6 +30,16 @@ func newClusterObj(ns, name, storeName, database, size string, major int64) *uns
 	return obj
 }
 
+func newImageCatalogObj(ns, name string, spec map[string]any) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "ImageCatalog"})
+	obj.SetNamespace(ns)
+	obj.SetName(name)
+	obj.Object["spec"] = spec
+
+	return obj
+}
+
 func newObjectStoreObj(ns, name string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "barmancloud.cnpg.io", Version: "v1", Kind: "ObjectStore"})
@@ -59,6 +69,7 @@ func discoveryScheme() *runtime.Scheme {
 	for _, gvk := range []schema.GroupVersionKind{
 		{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"},
 		{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Backup"},
+		{Group: "postgresql.cnpg.io", Version: "v1", Kind: "ImageCatalog"},
 		{Group: "barmancloud.cnpg.io", Version: "v1", Kind: "ObjectStore"},
 	} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
@@ -134,6 +145,77 @@ func TestDiscoverClustersBackupOwnership(t *testing.T) {
 				t.Errorf("discovered clusters = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDiscoverClustersImageCatalog(t *testing.T) {
+	store := newObjectStoreObj("immich", "immich-object-store")
+	catalogSpec := map[string]any{
+		"images": []any{
+			map[string]any{
+				"major": int64(19),
+				"image": "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie",
+				"extensions": []any{
+					map[string]any{
+						"name":  "vchord",
+						"image": map[string]any{"reference": "ghcr.io/pgsty/cnpg/vchord:1.5.0-19"},
+					},
+				},
+			},
+		},
+	}
+	catalog := newImageCatalogObj("immich", "immich-cnpg-catalog", catalogSpec)
+
+	namespaced := newClusterObj("immich", "immich-cnpg-cluster-green", "immich-object-store", "immich", "5Gi", 19)
+	_ = unstructured.SetNestedField(namespaced.Object, "ImageCatalog", "spec", "imageCatalogRef", "kind")
+	_ = unstructured.SetNestedField(namespaced.Object, "immich-cnpg-catalog", "spec", "imageCatalogRef", "name")
+	namespacedBackup := newBackupObj("immich", "immich-backup-green", "immich-cnpg-cluster-green", "completed")
+
+	// Same ref but the catalog does not exist: cluster must be skipped.
+	missing := newClusterObj("immich", "immich-cnpg-cluster-missing", "immich-object-store", "immich", "5Gi", 19)
+	_ = unstructured.SetNestedField(missing.Object, "ImageCatalog", "spec", "imageCatalogRef", "kind")
+	_ = unstructured.SetNestedField(missing.Object, "no-such-catalog", "spec", "imageCatalogRef", "name")
+	missingBackup := newBackupObj("immich", "immich-backup-missing", "immich-cnpg-cluster-missing", "completed")
+
+	// Cluster-scoped catalog: no fetch, no spec captured.
+	global := newClusterObj("immich", "immich-cnpg-cluster-global", "immich-object-store", "immich", "5Gi", 19)
+	_ = unstructured.SetNestedField(global.Object, "ClusterImageCatalog", "spec", "imageCatalogRef", "kind")
+	_ = unstructured.SetNestedField(global.Object, "postgresql", "spec", "imageCatalogRef", "name")
+	globalBackup := newBackupObj("immich", "immich-backup-global", "immich-cnpg-cluster-global", "completed")
+
+	c := &Client{dynamic: dynamicfake.NewSimpleDynamicClient(discoveryScheme(),
+		store, catalog, namespaced, namespacedBackup, missing, missingBackup, global, globalBackup)}
+
+	clusters, err := c.DiscoverClusters(context.Background(), Config{})
+	if err != nil {
+		t.Fatalf("DiscoverClusters: %v", err)
+	}
+
+	byName := map[string]ClusterInfo{}
+	for _, ci := range clusters {
+		byName[ci.Name] = ci
+	}
+
+	if len(byName) != 2 {
+		t.Fatalf("discovered %d clusters, want 2 (missing catalog skipped): %v", len(byName), byName)
+	}
+
+	green, ok := byName["immich-cnpg-cluster-green"]
+	if !ok {
+		t.Fatal("immich-cnpg-cluster-green not discovered")
+	}
+
+	if !reflect.DeepEqual(green.ImageCatalogSpec, catalogSpec) {
+		t.Errorf("ImageCatalogSpec = %v, want %v", green.ImageCatalogSpec, catalogSpec)
+	}
+
+	globalCI, ok := byName["immich-cnpg-cluster-global"]
+	if !ok {
+		t.Fatal("immich-cnpg-cluster-global not discovered")
+	}
+
+	if globalCI.ImageCatalogSpec != nil {
+		t.Errorf("ImageCatalogSpec = %v, want nil for ClusterImageCatalog ref", globalCI.ImageCatalogSpec)
 	}
 }
 
