@@ -56,7 +56,7 @@ app-template:
         qbittorrent:
           image:
             repository: lscr.io/linuxserver/qbittorrent
-            tag: 5.3.1_v2.1.3-ls494@sha256:28815c59056685ecaa8a5daa56c632912093f834268f29763bb51c48600167fc
+            tag: 5.3.1_v2.1.3-ls495@sha256:af8cc154ff9011302b023e3e9b62366e6c5abaadacb9cbb18b8c346a2802835e
           env:
             TZ: Europe/Paris
             PUID: 1000
