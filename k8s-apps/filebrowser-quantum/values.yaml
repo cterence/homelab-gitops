@@ -107,6 +107,8 @@ app-template:
           filebrowser-quantum:
             - path: /music
               subPath: library
+            - path: /slskd
+              subPath: slskd
 
     db:
       enabled: true
@@ -142,6 +144,8 @@ app-template:
               - path: "/data-pool"
                 config: {}
               - path: "/music"
+                config: {}
+              - path: "/slskd"
                 config: {}
           http:
             port: 8080
