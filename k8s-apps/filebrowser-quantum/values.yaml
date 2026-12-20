@@ -140,13 +140,17 @@ app-template:
               migrateFrom: "/home/filebrowser/data/database/database.db.old"
             sources:
               - path: "/data"
-                config: {}
+                config:
+                  defaultEnabled: true
               - path: "/data-pool"
-                config: {}
+                config:
+                  defaultEnabled: true
               - path: "/music"
-                config: {}
+                config:
+                  defaultEnabled: true
               - path: "/slskd"
-                config: {}
+                config:
+                  defaultEnabled: true
           http:
             port: 8080
           auth:
