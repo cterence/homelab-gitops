@@ -65,7 +65,7 @@ app-template:
           name: "{{ .Release.Name }}"
         rules:
           - apiGroups: ["postgresql.cnpg.io"]
-            resources: ["clusters", "backups", "scheduledbackups"]
+            resources: ["clusters", "backups", "scheduledbackups", "imagecatalogs"]
             verbs: ["get", "list", "watch", "create", "delete"]
           - apiGroups: ["barmancloud.cnpg.io"]
             resources: ["objectstores"]
