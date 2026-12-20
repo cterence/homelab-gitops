@@ -187,6 +187,7 @@ func (c *Client) parseCluster(ctx context.Context, obj map[string]any) (*Cluster
 	// fetch its spec here to copy it into the restore namespace later.
 	// ClusterImageCatalogs are cluster-scoped and need no copy.
 	var imageCatalogSpec map[string]any
+
 	if kind, _ := imageCatalogRef["kind"].(string); kind == "ImageCatalog" {
 		catalogName, _ := imageCatalogRef["name"].(string)
 		if catalogName != "" {
