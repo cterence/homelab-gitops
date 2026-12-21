@@ -46,7 +46,7 @@ app-template:
         chromium:
           image:
             repository: ghcr.io/browserless/chromium
-            tag: latest@sha256:49fdb820faab07b3d3d3c69c2529bbc74d34138024b0851a272bbf3cea871abe
+            tag: latest@sha256:bb7820a4190eeb199f0e35de0bd14e591cc5bb38c1ec839dc74be0da7e4fc971
           # Headful chromium under Xvfb: last.fm's Fastly bot mitigation
           # blocks every headless browser tested.
           command:
