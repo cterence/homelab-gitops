@@ -12,7 +12,7 @@ subPath: "" # required: path within the repo, e.g. "workbench/my-app"
 registry: registry.registry:5000
 repoURL: github.com/cterence/homelab-gitops
 branch: main
-kanikoImage: ghcr.io/osscontainertools/kaniko:v1.29.3@sha256:8270cd5da1d57d522285d3761bbd3d8dbfea6d9cbf90e8105cc2f5251015827e
+kanikoImage: ghcr.io/osscontainertools/kaniko:v1.29.4@sha256:2084151adcfcc56b8809a229d21511e799c90b13f10bc8ecc8c4e2a010367bc5
 backoffLimit: 2
 # No ttlSecondsAfterFinished: keeping completed Jobs is what stops ArgoCD's
 # selfHeal from recreating (and re-running Kaniko for) an already-built tag.
