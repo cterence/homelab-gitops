@@ -21,7 +21,7 @@ app-template:
         holyarrs:
           image:
             repository: docker.io/holyarrs/holyarrs
-            tag: 1.4.10@sha256:0671bfae070ef5cb5c2b0f2644112be543d74a9af6411081d5fa719e621e040b
+            tag: 1.4.12@sha256:fb4b750efd50dbe01359d6505f7106176d36dfb0c48535262869e1fd0355bc82
           env:
             TZ: Europe/Paris
             PUID: 1000
