@@ -557,7 +557,6 @@ mirrorSync:
     - clone_addr: https://github.com/cterence/chip8-go
     - clone_addr: https://github.com/cterence/cterence
     - clone_addr: https://github.com/cterence/notion-site
-    - clone_addr: https://github.com/cterence/docker-apachewebdav
     - clone_addr: https://github.com/sm64pc/sm64ex
     - clone_addr: https://github.com/morluto/rea
     - clone_addr: https://github.com/storytold/photocraft
