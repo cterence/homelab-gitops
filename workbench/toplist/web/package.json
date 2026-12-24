@@ -7,7 +7,7 @@
     "build": "vite build"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
     "svelte": "5.61.1",
     "vite": "8.4.5"
   },
