@@ -23,7 +23,7 @@ app-template:
         main:
           image:
             repository: alpine/socat
-            tag: latest@sha256:9377a8c05fe81402d2f68885eb417d485c02c1456b9ca6b8b60ce09064252908
+            tag: latest@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6
           # Terminating TLS relay: etcd listens on 127.0.0.1:2379 (mTLS only),
           # this exposes plain http /metrics on the node IP :2381.
           args:
