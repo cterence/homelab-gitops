@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/tailscale/tailcat v0.8.0
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.2
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 	tailscale.com v1.106.8

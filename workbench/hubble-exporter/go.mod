@@ -5,7 +5,7 @@ go 1.27.1
 require (
 	github.com/cilium/cilium v1.20.6
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/urfave/cli/v3 v3.15.2
+	github.com/urfave/cli/v3 v3.16.2
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
