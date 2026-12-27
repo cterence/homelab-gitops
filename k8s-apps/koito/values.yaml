@@ -18,7 +18,7 @@ app-template:
         main:
           image:
             repository: gabehf/koito
-            tag: v0.3.2@sha256:3011de405ba2a5c56270928c2b0391add8aa3b3ed68363531b3c64b61f238857
+            tag: v0.3.3@sha256:27a56bd34e1ce57b9d17dec9b879131ec2cb46300c24f3a9051930f4ff7338cb
           env:
             TZ: Europe/Paris
             KOITO_DEFAULT_PASSWORD:
