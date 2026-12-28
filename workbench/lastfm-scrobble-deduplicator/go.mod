@@ -3,7 +3,7 @@ module github.com/cterence/homelab-gitops/workbench/lastfm-scrobble-deduplicator
 go 1.27
 
 require (
-	github.com/cenkalti/backoff/v7 v7.0.3
+	github.com/cenkalti/backoff/v7 v7.1.3
 	github.com/chromedp/cdproto v0.162.7
 	github.com/chromedp/chromedp v0.25.0
 	github.com/go-telegram/bot v1.32.0
