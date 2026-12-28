@@ -1,0 +1,260 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/library/common/values.schema.json
+app-template:
+  defaultPodOptions:
+    automountServiceAccountToken: false
+
+  controllers:
+    main:
+      type: deployment
+      strategy: Recreate
+      annotations:
+        reloader.stakater.com/auto: "true"
+      containers:
+        main:
+          image:
+            repository: docker.io/s1t5/mailarchiver
+            tag: 2612.1@sha256:e68d6b3f347bfd7101c495e1109c13923e4157a6cca4222a9cdd566a5a97816c
+            pullPolicy: IfNotPresent
+          # Npgsql needs key/value format; CNPG provides separate keys and URIs.
+          command:
+            - /bin/sh
+            - -c
+          args:
+            - >-
+              export ConnectionStrings__DefaultConnection="Host=$DB_HOST;Port=$DB_PORT;Database=$DB_NAME;Username=$DB_USER;Password=$DB_PASSWORD";
+              exec dotnet MailArchiver.dll
+          envFrom:
+            - secretRef:
+                name: mail-archiver-credentials
+            - secretRef:
+                name: mail-archiver-encryption-key
+          env:
+            Authentication__Username: admin
+            DB_HOST:
+              valueFrom:
+                secretKeyRef:
+                  name: mail-archiver-cnpg-cluster-app
+                  key: host
+            DB_PORT:
+              valueFrom:
+                secretKeyRef:
+                  name: mail-archiver-cnpg-cluster-app
+                  key: port
+            DB_NAME:
+              valueFrom:
+                secretKeyRef:
+                  name: mail-archiver-cnpg-cluster-app
+                  key: dbname
+            DB_USER:
+              valueFrom:
+                secretKeyRef:
+                  name: mail-archiver-cnpg-cluster-app
+                  key: username
+            DB_PASSWORD:
+              valueFrom:
+                secretKeyRef:
+                  name: mail-archiver-cnpg-cluster-app
+                  key: password
+            TZ: Europe/Paris
+            TimeZone__DisplayTimeZoneId: Europe/Paris
+            AllowedHosts: mail-archiver.snow-delta.ts.net
+            Authentication__CookieSameSite: Lax
+            Security__EncryptAccountCredentials: "true"
+            Api__Enabled: "false"
+            Mcp__Enabled: "false"
+            RawMessages__Enabled: "false"
+            RawMessages__Storage: postgres
+            MailSync__IntervalMinutes: "15"
+            BandwidthTracking__Enabled: "true"
+            BandwidthTracking__DailyLimitMb: "2500"
+            BandwidthTracking__WarningThresholdPercent: "80"
+            BandwidthTracking__PauseHoursOnLimit: "24"
+          ports:
+            - name: http
+              containerPort: 5000
+          probes:
+            liveness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  port: http
+                  path: /
+                periodSeconds: 30
+                timeoutSeconds: 5
+                failureThreshold: 3
+            readiness:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  port: http
+                  path: /
+                periodSeconds: 10
+                timeoutSeconds: 5
+                failureThreshold: 3
+            startup:
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  port: http
+                  path: /
+                periodSeconds: 10
+                timeoutSeconds: 5
+                failureThreshold: 30
+
+  service:
+    main:
+      controller: main
+      type: ClusterIP
+      ports:
+        http:
+          port: 5000
+          targetPort: http
+
+  ingress:
+    main:
+      className: tailscale
+      hosts:
+        - host: &host mail-archiver.snow-delta.ts.net
+          paths:
+            - path: /
+              pathType: Prefix
+              service:
+                identifier: main
+                port: http
+      tls:
+        - secretName: mail-archiver-tls
+          hosts:
+            - *host
+
+  persistence:
+    data-protection:
+      enabled: true
+      type: persistentVolumeClaim
+      forceRename: mail-archiver-data-protection
+      accessMode: ReadWriteOnce
+      size: 50Mi
+      annotations:
+        helm.sh/resource-policy: keep
+        argocd.argoproj.io/sync-options: Delete=false
+      advancedMounts:
+        main:
+          main:
+            - path: /app/DataProtection-Keys
+
+  rawResources:
+    credentials:
+      enabled: true
+      forceRename: mail-archiver-credentials
+      manifest:
+        apiVersion: external-secrets.io/v1
+        kind: ExternalSecret
+        metadata:
+          annotations:
+            argocd.argoproj.io/sync-options: ServerSideApply=true
+        spec:
+          refreshPolicy: CreatedOnce
+          target:
+            name: mail-archiver-credentials
+            creationPolicy: Orphan
+            immutable: true
+            template:
+              engineVersion: v2
+              data:
+                Authentication__Password: '{{ printf "{{ .password }}" }}'
+          dataFrom:
+            - sourceRef:
+                generatorRef:
+                  apiVersion: generators.external-secrets.io/v1alpha1
+                  kind: ClusterGenerator
+                  name: password
+    encryption-key:
+      enabled: true
+      forceRename: mail-archiver-encryption-key
+      manifest:
+        apiVersion: external-secrets.io/v1
+        kind: ExternalSecret
+        metadata:
+          annotations:
+            argocd.argoproj.io/sync-options: ServerSideApply=true
+        spec:
+          refreshPolicy: CreatedOnce
+          target:
+            name: mail-archiver-encryption-key
+            creationPolicy: Orphan
+            immutable: true
+            template:
+              engineVersion: v2
+              data:
+                Security__CredentialEncryptionKey: '{{ printf "{{ .password | b64enc }}" }}'
+          dataFrom:
+            - sourceRef:
+                generatorRef:
+                  apiVersion: generators.external-secrets.io/v1alpha1
+                  kind: ClusterGenerator
+                  name: alphanumeric
+
+cnpg-cluster:
+  type: postgresql
+  mode: standalone
+  version:
+    postgresql: "19"
+  cluster:
+    instances: 1
+    imageCatalogRef:
+      kind: ClusterImageCatalog
+      name: postgresql
+    storage:
+      size: 10Gi
+    primaryUpdateMethod: switchover
+    primaryUpdateStrategy: unsupervised
+    logLevel: info
+    monitoring:
+      enabled: true
+      podMonitor:
+        enabled: true
+      prometheusRule:
+        excludeRules:
+          - CNPGClusterLogicalReplicationErrorsCritical
+          - CNPGClusterLogicalReplicationErrors
+          - CNPGClusterLogicalReplicationStoppedCritical
+          - CNPGClusterLogicalReplicationStopped
+          - CNPGClusterHACritical
+          - CNPGClusterHAWarning
+    postgresql: {}
+    initdb:
+      database: mailarchiver
+      owner: mailarchiver
+  backups:
+    enabled: true
+    method: plugin
+    pluginConfiguration:
+      name: barman-cloud.cloudnative-pg.io
+    endpointURL: http://garage.garage:3900
+    destinationPath: s3://cnpg-backups/mail-archiver
+    provider: s3
+    s3:
+      region: us-east-1
+      bucket: cnpg-backups
+      path: /mail-archiver
+    secret:
+      create: false
+      name: cnpg-backup-s3-creds
+    wal:
+      compression: gzip
+      encryption: ""
+      maxParallel: 1
+    data:
+      compression: gzip
+      encryption: ""
+      jobs: 2
+    scheduledBackups:
+      - name: daily-backup
+        schedule: "0 0 1 * * *"
+        backupOwnerReference: self
+        method: plugin
+        pluginConfiguration:
+          name: barman-cloud.cloudnative-pg.io
+    retentionPolicy: 7d

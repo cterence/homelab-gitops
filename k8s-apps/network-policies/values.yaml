@@ -62,6 +62,7 @@ namespaces:
         gitea,
         home-assistant,
         immich,
+        mail-archiver,
         monitoring,
         niks3,
         opencloud,
@@ -136,6 +137,10 @@ namespaces:
   - name: loki
     defaultDeny: true
     allow: [monitoring, opentelemetry-collector]
+  - name: mail-archiver
+    defaultDeny: true
+    allow: [tailscale-operator, cnpg-system, monitoring]
+    allowFromPorts: [{ from: kube-system, port: 8000, protocol: TCP }]
   - name: metallb
     defaultDeny: true
     allow: [kube-system, monitoring]

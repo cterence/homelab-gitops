@@ -310,6 +310,27 @@ kubectl -n pocket-id rollout restart sts/pocket-id
 Password set on last.fm (`LASTFM_USERNAME` is not a secret). CronJob — next run
 picks it up.
 
+## mail-archiver
+
+### Generated app credentials (not in SOPS)
+
+`Authentication__Username` is the literal `admin` in
+`k8s-apps/mail-archiver/values.yaml`. The password and encryption key are
+generated independently by External Secrets using `refreshPolicy: CreatedOnce`,
+`creationPolicy: Orphan`, and `target.immutable: true`; ArgoCD syncs do not
+rotate them. Do not add these values to `secrets.yaml` or delete the generated
+Secrets. Losing the encryption key requires restoring its backup or re-entering
+every mailbox password. If older `mail-archiver.mail-archiver-credentials`
+entries exist, remove them before applying so Terraform does not create a
+conflicting Secret.
+
+### cnpg-backup-s3-creds (`ACCESS_KEY_ID`, `ACCESS_SECRET_KEY`)
+
+Copy the shared Garage backup pair into
+`mail-archiver.cnpg-backup-s3-creds.ACCESS_KEY_ID` and
+`mail-archiver.cnpg-backup-s3-creds.ACCESS_SECRET_KEY`, then apply before the
+first sync. Include this namespace when rotating the shared pair.
+
 ## tailscale-operator
 
 ### operator-oauth (`client_id`, `client_secret`)
@@ -444,7 +465,7 @@ kubectl -n garage rollout restart sts/garage   # ditto garage-backup / garage-ss
 One key per bucket, created in-pod with the CLI on the instance that owns the
 bucket. Sops-managed keys:
 
-- `garage` (main): `cnpg-backups` — the shared CNPG backup key pair (nine
+- `garage` (main): `cnpg-backups` — the shared CNPG backup key pair (ten
   sops entries, see the shared cnpg-backup-s3-creds section) — plus the
   opencloud storage key (`opencloud.garage-credentials`).
 - `garage-backup`: `velero` — velero's BSL key (`velero.garage-credentials`).
@@ -529,11 +550,12 @@ do not read it), per challenge — no restart. Verify on the next issuance
 
 One garage S3 key pair, bucket `cnpg-backups` on the main garage instance
 (endpoint `http://garage.garage:3900`), backs every CNPG cluster's backup and
-WAL archiving. One sops entry per consuming namespace — all nine must change
+WAL archiving. One sops entry per consuming namespace — all ten must change
 together:
 
 - jellystat (app archived — sops entry still present)
 - immich
+- mail-archiver
 - niks3
 - paperless-ngx
 - pocket-id

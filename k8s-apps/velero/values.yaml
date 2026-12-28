@@ -270,6 +270,7 @@ velero:
           - home-assistant
           - immich
           - koito
+          - mail-archiver
           - mosquitto
           - music
           - opencloud
