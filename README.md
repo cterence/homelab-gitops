@@ -76,6 +76,7 @@ This is an [automatically updated](.github/workflows/update-deployed-apps.yaml) 
 | [lastfm-scrobble-deduplicator](./scripts/../k8s-apps/lastfm-scrobble-deduplicator) | Periodically delete duplicate Last.fm scrobbles |
 | [local-path-provisioner](./scripts/../k8s-apps/local-path-provisioner) | Utilize the local storage in each node |
 | [loki](./scripts/../k8s-apps/loki) | Like Prometheus, but for logs |
+| [mail-archiver](./scripts/../k8s-apps/mail-archiver) | Archive, search and export email from IMAP accounts |
 | [metallb](./scripts/../k8s-apps/metallb) | A network load-balancer implementation for Kubernetes using standard routing protocols |
 | [microbin](./scripts/../k8s-apps/microbin) | A secure, configurable file-sharing and URL shortening web app |
 | [mosquitto](./scripts/../k8s-apps/mosquitto) | Open source MQTT broker |
