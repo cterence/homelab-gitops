@@ -52,6 +52,17 @@ Sign in at the Tailscale URL with `admin` and the generated password, then chang
 the bootstrap password when prompted. Reloader restarts the app if either
 generated Secret changes.
 
+## Startup
+
+A `wait-for-postgres` initContainer uses `pg_isready` and the pinned
+multi-architecture CNPG PostgreSQL 19 image before the app starts. This prevents
+the app's automatic EF migrations from racing CNPG bootstrap. If the database
+does not become ready, the pod remains in `Init` instead of starting without a
+schema.
+
+All three HTTP probes send the `mail-archiver.snow-delta.ts.net` Host header
+required by `AllowedHosts`.
+
 ## Posteo and Gmail accounts
 
 Add each account under **Email Accounts** with IMAP over TLS on port 993.
