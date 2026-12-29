@@ -544,7 +544,7 @@ mirrorSync:
   image:
     registry: registry.snow-delta.ts.net
     repository: gitea-mirror-sync
-    tag: "29"
+    tag: "30"
   defaultOwner: terence
   ownerFromURL: true
   mirrors:
