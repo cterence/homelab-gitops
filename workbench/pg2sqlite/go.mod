@@ -3,7 +3,7 @@ module github.com/cterence/homelab-gitops/workbench/pg2sqlite
 go 1.27.1
 
 require (
-	github.com/urfave/cli/v3 v3.16.3
+	github.com/urfave/cli/v3 v3.17.0
 	modernc.org/sqlite v1.64.0
 )
 

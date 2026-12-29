@@ -4,5 +4,5 @@ go 1.27.1
 
 require (
 	github.com/grafana/grafana-foundation-sdk/go v0.0.22
-	github.com/urfave/cli/v3 v3.16.3
+	github.com/urfave/cli/v3 v3.17.0
 )
