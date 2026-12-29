@@ -45,7 +45,7 @@ app-template:
         main:
           image:
             repository: registry.snow-delta.ts.net/go-healthcheck
-            tag: "25"
+            tag: "26"
             pullPolicy: IfNotPresent
           env:
             TZ: Europe/Paris
