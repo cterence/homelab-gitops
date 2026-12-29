@@ -31,7 +31,7 @@ app-template:
         app:
           image:
             repository: registry.snow-delta.ts.net/lastfm-scrobble-deduplicator
-            tag: "52"
+            tag: "53"
             pullPolicy: IfNotPresent
           args:
             - --from
