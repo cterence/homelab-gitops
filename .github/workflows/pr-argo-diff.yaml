@@ -89,11 +89,18 @@ jobs:
               (
                 cd "k8s-apps/$app"
                 helm dependency build >/dev/null 2>&1 || true
+                cd "$root/charts/sqlite-dump"
+                helm dependency build >/dev/null 2>&1 || true
+                cd "$root"
                 # --exit-code=false: diff is informational, never fails the job.
+                # Three --local flags match the three sources in the ApplicationSet:
+                # the app chart, charts/image-wait, and charts/sqlite-dump.
                 argocd app diff "$app" \
                   --grpc-web \
                   --local-repo-root "$root" \
-                  --local "$PWD" \
+                  --local "$root/k8s-apps/$app" \
+                  --local "$root/charts/image-wait" \
+                  --local "$root/charts/sqlite-dump" \
                   --loglevel warn \
                   --server-side-diff=false \
                   --exit-code=false 2>&1
