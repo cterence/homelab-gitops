@@ -17,6 +17,16 @@ prometheus-blackbox-exporter:
           preferred_ip_protocol: "ip4"
           tls_config:
             insecure_skip_verify: true
+      http_2xx_client_auth:
+        prober: http
+        timeout: 5s
+        http:
+          valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+          follow_redirects: true
+          preferred_ip_protocol: "ip4"
+          tls_config:
+            cert_file: /etc/ssl/private/tls.crt
+            key_file: /etc/ssl/private/tls.key
   prometheusRule:
     enabled: true
     rules:
@@ -99,9 +109,17 @@ prometheus-blackbox-exporter:
     targets:
       - name: health
         url: https://health.terence.cloud
-        module: http_2xx
+        module: http_2xx_client_auth
       - name: status
         url: https://status.terence.cloud
         module: http_2xx
+  extraVolumes:
+    - name: client-auth-cert
+      secret:
+        secretName: client-auth-cert
+  extraVolumeMounts:
+    - name: client-auth-cert
+      mountPath: /etc/ssl/private
+      readOnly: true
   configReloader:
     enabled: true
